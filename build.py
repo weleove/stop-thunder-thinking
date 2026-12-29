@@ -12,7 +12,7 @@ import yaml
 ROOT = Path(__file__).resolve().parent
 PLUGIN = ROOT / "plugins/stop-thunder-thinking"
 INSTALL = runpy.run_path(str(PLUGIN / "install.py"))
-FILES = (*INSTALL["FILES"], "README.md", "Install.cmd", "Uninstall.cmd", "install.py")
+FILES = (*INSTALL["FILES"], "README.md", "Install.cmd", "Install-Lite.cmd", "Uninstall.cmd")
 
 
 def verify(read):
@@ -50,12 +50,12 @@ def verify(read):
         assert data and data == (PLUGIN / name).read_bytes()
         if name.endswith(".py"):
             compile(data, name, "exec")
-    assert INSTALL["catalog"]()["plugins"][0]["source"]["path"] == "./plugins/" + PLUGIN.name
+    assert INSTALL["catalog"]()["plugins"][0]["source"]["path"] == "./runtime-command/" + PLUGIN.name
 
 
 if __name__ == "__main__":
     verify(lambda name: (PLUGIN / name).read_bytes())
-    output = ROOT / "dist" / (PLUGIN.name + ".zip")
+    output = ROOT / "dist" / (PLUGIN.name + "-2.0.0.zip")
     output.parent.mkdir(exist_ok=True)
     with ZipFile(output, "w", compression=ZIP_DEFLATED) as z:
         for name in FILES:

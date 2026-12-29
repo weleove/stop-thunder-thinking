@@ -95,7 +95,7 @@ class GuardTests(unittest.TestCase):
         err = {"output": "test failed", "metadata": {"exit_code": 1}}
         self.run_cmd("npm test", err)
         out = self.run_cmd("npm test", err)
-        self.assertIn("疑似失败", str(out))
+        self.assertIn("相同错误", str(out))
         self.assertNotIn("decision", out)
         self.assertIn("疑似失败 2", self.stop())
 
@@ -131,6 +131,7 @@ class GuardTests(unittest.TestCase):
         self.assertIn("连续查询", str(self.run_cmd("rg fourth")))
 
     def test_time_and_budget(self):
+        self.start("[统计] 实现一个新功能")
         self.clock += 300
         self.assertIn("5 分钟", str(self.run_cmd("npm test")))
         for _ in range(14):

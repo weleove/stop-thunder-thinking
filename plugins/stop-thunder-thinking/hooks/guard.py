@@ -1,5 +1,4 @@
-"""Local Codex hook. Never run tool input or pass it back as instructions."""
-import hashlib
+"""Codex lifecycle events. Tool input is data, never executable instructions."""
 import json
 import os
 import re
@@ -8,11 +7,15 @@ import sys
 import time
 from contextlib import closing
 
-# Thresholds are checkpoints, never limits on work or time available.
-MODES = {"默认": (6, 16, 300), "快修": (4, 10, 150), "深查": (12, 32, 720),
-         "观察": (6, 16, 300)}
+
+# Support -I without adding the user's current working directory to sys.path.
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import project
+import policy
+from project import digest
+
 TAG = re.compile(r"^\s*(?:\[(快修|深查|观察|关闭提速|统计)\]|【(快修|深查|观察|关闭提速|统计)】)")
-CODE = re.compile(r"修复|改动|代码|项目|仓库|测试|实现|排查|调试|报错|崩溃|脚本|插件|函数|编译|构建|开发|接口|优化|重构|部署|前端|后端|文件|"
+CODE = re.compile(r"文案|样式|架构|并发|迁移|错别字|颜色|css|修复|改动|代码|项目|仓库|测试|实现|排查|调试|报错|崩溃|脚本|插件|函数|编译|构建|开发|接口|优化|重构|部署|前端|后端|文件|"
                   r"\b(?:fix|build|implement|repo|code|test|error|debug|refactor|bug|patch|lint|crash)\b", re.I)
 READ = re.compile(r"^(?:rg|findstr|grep|git\s+(?:status|diff|log|show|grep|ls-files)|"
                   r"get-(?:childitem|content|location|item|command)|select-string|"
@@ -26,10 +29,6 @@ FAILED = re.compile(r"(?:commandnotfoundexception|command not found|not recogniz
                     r"无法将.{0,80}识别为|cannot find path|找不到路径|permission denied|access is denied|"
                     r"no such file or directory|traceback \(most recent call last\)|"
                     r"(?m:^(?:fatal:|npm (?:err!|error) |error(?:\[[\w-]+\])?: |failed\s+\S+::|\s*[1-9]\d* failed\b)))", re.I)
-
-
-def digest(*parts):
-    return hashlib.blake2s(json.dumps(parts, ensure_ascii=True).encode(), digest_size=16).hexdigest()
 
 
 def options(prompt):
@@ -48,36 +47,20 @@ def options(prompt):
             explicit, mode = True, token
 
 
-def project_hints(cwd):
-    """Only test fixed marker names. Never copy project text into developer context."""
-    if not cwd or cwd.startswith(("\\\\", "//")) or not os.path.isabs(cwd):
-        return ""
-    def exists(name):
-        return os.path.isfile(os.path.join(cwd, name))
-    hints = []
-    for marker, label in (("pnpm-lock.yaml", "pnpm"), ("yarn.lock", "Yarn"),
-                          ("bun.lock", "Bun"), ("bun.lockb", "Bun"), ("package-lock.json", "npm"),
-                          ("package.json", "Node")):
-        if exists(marker):
-            hints.append(label)
-            break
-    for marker, label in (("uv.lock", "uv"), ("pytest.ini", "pytest"), ("pyproject.toml", "Python"),
-                          ("Cargo.toml", "Cargo"), ("go.mod", "Go"), ("pom.xml", "Maven"),
-                          ("gradlew.bat", "Gradle")):
-        if exists(marker):
-            hints.append(label)
-            if len(hints) >= 3:
-                break
-    return (" 当前目录检测到 " + "、".join(hints) + " 的项目文件，优先复用现有工具。") if hints else ""
-
-
-def advice(mode, cwd):
-    style = {"快修": "优先复现具体失败，直接做最小修复。", "默认": "先确定一个可验证的完成条件。",
-             "深查": "按风险分段验证，每次只排除一个关键假设。"}[mode]
-    return ("止雷提速（" + mode + "）。方括号内的模式和统计标签由插件处理。"
-            "仅对开发任务：" + style + "合并独立只读查询，先看报错和相关行。证据够就行动，"
-            "小问题省去长计划，优先做可证伪的实验。同一方案失败两次就换假设。改后先跑针对性检查，再补必要回归。"
-            "遵守用户范围、项目约定及审批，未验证要明说。" + project_hints(cwd))
+def advice(mode, strategy, hints, past):
+    if mode == "快修":
+        style = "优先复现具体失败，直接做最小修复。"
+    elif mode == "深查":
+        style = "按风险分段验证，每次排除一个假设。"
+    else:
+        style = {"微调": "定位到目标就小改，省去长计划。",
+                 "修复": "从首个有效报错复现，先验证最可能的原因。",
+                 "开发": "拆成可单独验收的小改动。",
+                 "复杂": "逐个验证关键依赖、边界和回归风险。"}[strategy["tier"]]
+    prior = "该项目同一任务最近有重复失败，用不同的最小实验区分原因。" if past else ""
+    return (f"止雷提速（{mode}）{strategy['tier']}。建议推理档 {strategy['effort']}，"
+            f"约 {strategy['limit'][1]} 次命令时核对进展。{style}{prior}"
+            "合并独立查询，只读关键行，复用已有结果。改动后先验原用例再补回归。遵守范围和权限，未验证要明说。" + hints)
 
 
 def result(response):
@@ -94,6 +77,8 @@ def result(response):
             output = str(output) + "\n" + str(response["stderr"])
     if not isinstance(output, str):
         output = ""
+    # Unified exec can put wall time before the exit code.
+    output = re.sub(r"^Chunk ID: [^\r\n]+\r?\nWall time: [^\r\n]+\r?\n(?=Process exited with code )", "", output)
     header = re.match(r"^(?:Chunk ID: [^\r\n]+\r?\n)?(?:Exit code: |Process exited with code )(-?\d+)\r?\n"
                       r"(?:Wall time: [^\r\n]*\r?\n)?(?:Original token count: \d+\r?\n)?Output:\r?\n", output)
     if header:
@@ -108,9 +93,12 @@ def context(event, advice_text):
     return {"hookSpecificOutput": {"hookEventName": event, "additionalContext": advice_text}}
 
 
-def initial(now, mode, stats):
+def initial(now, mode, stats, strategy, project_id, task, past):
     return dict(start=now, mode=mode, stats=stats, shells=0, patches=0, failures=0, streak=0,
-                reads=0, duplicates=0, blocked=0, tips=0, sent=[], recent=[], series=[])
+                reads=0, duplicates=0, blocked=0, tips=0, sent=[], recent=[], series=[],
+                skipped=[], cache=[], retry=None, queries=[], checks={}, verification="尚未检查", improved=0,
+                idle=0, stalled=0, errors=[], last_error=None, project=project_id, task=task,
+                past=past, revisits=0, **strategy)
 
 
 def static_read(cmd):
@@ -122,28 +110,64 @@ def static_read(cmd):
                 any(p.lower() in {"dist", "build", "target", "logs", "tmp", "generated"} for p in path.split("/")))
 
 
-def before(state, key, cmd, now):
-    series = state["series"]
+def content_id(text):
+    return digest(text.replace("\r\n", "\n").rstrip("\n"))
+
+
+def same_file(cwd, cmd, previous):
+    # Fast mode only. Do not trust stat alone, truncated command output or generated paths.
+    name = SIMPLE.fullmatch(cmd)["file"]
+    hit = project.safe(cwd, name)
+    if not hit or not 0 < hit[1].st_size <= 131072:
+        return False
+    try:
+        with open(hit[0], "rb") as src:
+            data = src.read(131073)
+        return len(data) == hit[1].st_size and content_id(data.decode("utf-8-sig")) == previous
+    except (OSError, UnicodeError):
+        return False
+
+
+def before(state, key, cmd, now, cwd, worker=False):
     if state["mode"] not in ("默认", "快修") or not static_read(cmd):
-        state["series"] = []
+        if state["series"]:
+            state["series"] = []
+        if not (READ.match(cmd) or policy.CHECK.match(cmd)):
+            state["cache"] = []
         return
-    if not series or series[-1][0] != key or not 0 <= now - series[0][2] <= 45:
-        state["series"] = []
+    history = [entry for entry in state["series"] if 0 <= now - entry[2] <= 45]
+    fast = state["mode"] == "快修" and not worker
+    if state.get("retry") == key:
+        state["retry"] = None
         return
-    if len(series) == 2 and series[0][1] == series[1][1] and state["blocked"] == 0:
+    if (not fast and key in state["skipped"]) or state["blocked"] >= (4 if fast else 3):
+        return
+    span = policy.cycle(history, key)
+    previous = next((h for h in reversed(state["cache"]) if h[0] == key and 0 <= now - h[2] <= 45), None)
+    # The local command path may compare the requested file. The MCP endpoint never reads source.
+    early = (fast and previous
+             and len(previous) == 4 and same_file(cwd, cmd, previous[3]))
+    if span or early:
         state["blocked"] += 1
+        state["skipped"].append(key)
+        state["retry"] = key
         state["series"] = []
+        reason = "已核对文件内容与上次结果相同" if early else (
+            "两次读取结果相同" if span == 1 else f"{span} 个文件交替读取且两轮结果相同")
         return {"hookSpecificOutput": {
             "hookEventName": "PreToolUse", "permissionDecision": "deny",
-            "permissionDecisionReason": "止雷提速：45 秒内前两次读取内容相同，本轮仅跳过这一次。请复用结果、缩小到目标行或验证假设。确需刷新可再次读取。"}}
+            "permissionDecisionReason": f"止雷提速：45 秒内{reason}，跳过本次。复用已有内容或只查关键行，确需刷新可重读。"}}
 
 
 def after(state, key, cmd, response, now):
     output, code = result(response)
-    scan = output[:2048] + "\n" + output[-2048:]
+    scan = output if len(output) <= 4096 else output[:2048] + "\n" + output[-2048:]
     no_match = code == 1 and re.match(r"^(?:rg|grep|git grep|findstr)\s", cmd, re.I) and not output.strip()
     failed = (code != 0 and not no_match) if code is not None else bool(FAILED.search(scan))
     read = bool(READ.match(cmd))
+    if policy.CHECK.match(cmd) and re.search(r"(?i)\b[1-9]\d* failed\b|failures=[1-9]", scan):
+        failed = True
+    state["retry"] = None
     state["shells"] += 1
     state["failures"] += int(failed)
     state["streak"] = state["streak"] + 1 if failed else 0
@@ -152,22 +176,32 @@ def after(state, key, cmd, response, now):
     repeated = signature in state["recent"] and bool(output.strip())
     state["duplicates"] += int(repeated)
     state["recent"] = (state["recent"] + [signature])[-6:]
+    state["revisits"] += int(static_read(cmd) and repeated)
     if static_read(cmd) and output.strip() and not failed and not FAILED.search(scan):
-        history = state["series"]
-        if history and history[-1][0] != key:
-            history = []
-        state["series"] = (history + [[key, signature, now]])[-2:]
+        item = [key, signature, now, content_id(output)]
+        state["series"] = (state["series"] + [item])[-6:]
+        if state["mode"] == "快修":
+            state["cache"] = ([h for h in state["cache"] if h[0] != key] + [item])[-8:]
     else:
         state["series"] = []
+        if failed or not (read or policy.CHECK.match(cmd)):
+            state["cache"] = []
+    prior_improvements = state["improved"]
+    extra = policy.assess(state, key, cmd, scan, code, failed, repeated, read)
+    if state["improved"] > prior_improvements:
+        state["streak"] = 1 if failed else 0
     if state["mode"] == "观察":
         return
-    reads, calls, seconds = MODES[state["mode"]]
+    reads, calls, seconds = state["limit"]
     # Send at most one targeted suggestion per result and four per turn.
     missing = re.search(r"commandnotfoundexception|command not found|not recognized as|无法将.{0,80}识别为", scan, re.I)
     rg_missing = missing and re.match(r"^rg(?:\.exe)?\s", cmd, re.I) and os.name == "nt"
     fallback = ("当前终端找不到 rg。直接用 Get-ChildItem 限定目录，配合 Select-String 或 Select-Object -First，避免重复探测。"
                 if rg_missing else "疑似缺少命令。核对当前终端和项目自带工具，用已有等价命令继续，避免重复尝试同一调用。")
     tips = [
+        (state["past"] and state["last_error"] == state["past"], "past",
+         "上次在相同代码状态下该命令也出现了相同错误。先验证不同原因，勿原样反复重试。"),
+        *extra,
         (failed and missing, "missing", fallback),
         (state["streak"] >= 2, "errors", "连续两次疑似失败。先区分命令、环境与代码错误，保留首个有效报错，用一个不同的最小实验验证新假设。"),
         (repeated and read, "repeat", "相同查询刚返回过相同内容。复用上次结果，只补缺失的行或调用点。"),
@@ -193,10 +227,11 @@ def process(state, event, now):
             return {"systemMessage": (
                 f"止雷提速 · {state['mode']} | {elapsed // 60}分{elapsed % 60:02d}秒 | "
                 f"{first}命令 {state['shells']} · 补丁调用 {state['patches']} · 近重复 {state['duplicates']} · "
-                f"疑似失败 {state['failures']} · 提醒 {state['tips']} · 跳过 {state['blocked']}")}
+                f"重复读取 {state['revisits']} · {state['tier']} · 最近状态 {state['verification']} · 疑似失败 {state['failures']} · 提醒 {state['tips']} · 跳过 {state['blocked']}")}
         return
     if tool == "apply_patch" and kind == "PostToolUse":
-        state.update(patches=state["patches"] + 1, reads=0, streak=0, series=[], recent=[])
+        state.update(patches=state["patches"] + 1, reads=0, streak=0, series=[], recent=[], skipped=[],
+                     queries=[], cache=[], retry=None, verification="改后待检查", last_error=None)
         return
     if tool != "Bash":
         return
@@ -205,12 +240,50 @@ def process(state, event, now):
     if not isinstance(cmd, str) or not cmd.strip():
         return
     cmd = cmd.strip()
-    key = digest(event.get("cwd"), args.get("workdir"), args.get("cwd"), cmd)
+    cwd = args.get("workdir") or args.get("cwd") or event.get("cwd")
+    if static_read(cmd) and project.local(cwd):
+        key = policy.normalize_read(SIMPLE.fullmatch(cmd), cwd)
+    else:
+        key = digest(cwd, cmd)
     if kind == "PreToolUse":
         state.setdefault("first", max(0, int(now - state["start"])))
-        return before(state, key, cmd, now)
+        if not project.local(cwd):
+            return
+        return before(state, key, cmd, now, cwd, bool(event.get("_worker")))
     if kind == "PostToolUse":
         return after(state, key, cmd, event.get("tool_response"), now)
+
+
+def start(event, now, db, key):
+    prompt = event.get("prompt", "")
+    mode, stats, coding = options(prompt)
+    if mode == "关闭提速":
+        db.execute("DELETE FROM turns WHERE id=?", (key,))
+        return
+    cwd = event.get("cwd")
+    project_id = digest(os.path.normcase(cwd or ""))
+    clean = prompt
+    while TAG.match(clean):
+        clean = clean[TAG.match(clean).end():]
+    task = digest(" ".join(clean.split()))
+    strategy = policy.plan(clean, mode)
+    history = None
+    out = None
+    if coding and mode != "观察":
+        info = project.hints(cwd, db, project_id)
+        prior = db.execute("SELECT version,signature FROM failures WHERE id=? AND at>=?",
+                           (digest(project_id, task), now - 86400)).fetchone()
+        if prior:
+            revision = project.inspect(cwd)[1]
+            if revision and prior[0] == revision:
+                history = prior[1]
+        out = context("UserPromptSubmit", advice(mode, strategy, info, history))
+    body = initial(now, mode, stats, strategy, project_id, task, history)
+    db.execute("DELETE FROM turns WHERE at < ?", (now - 86400,))
+    db.execute("DELETE FROM turns WHERE id IN (SELECT id FROM turns ORDER BY at DESC LIMIT -1 OFFSET 127)")
+    db.execute("DELETE FROM failures WHERE at < ?", (now - 86400,))
+    db.execute("INSERT OR REPLACE INTO turns VALUES(?,?,?)", (key, now, json.dumps(body)))
+    return out
 
 
 def handle(event, data_dir, now):
@@ -218,35 +291,58 @@ def handle(event, data_dir, now):
     if kind not in ("UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop"):
         return
     session, turn = event.get("session_id"), event.get("turn_id")
-    out = None
-    if kind == "UserPromptSubmit":
-        mode, stats, coding = options(event.get("prompt", ""))
-        if mode in ("默认", "快修", "深查") and coding:
-            out = context(kind, advice(mode, event.get("cwd")))
     if not (data_dir and os.path.isabs(data_dir) and session and turn):
-        return out
+        if kind == "UserPromptSubmit":
+            prompt = event.get("prompt", "")
+            mode, _, coding = options(prompt)
+            if coding and mode in ("默认", "快修", "深查"):
+                return context(kind, advice(mode, policy.plan(prompt, mode), "", False))
+        return
     key = digest(session, turn, event.get("agent_id"))
     os.makedirs(data_dir, exist_ok=True)
-    # Serialize concurrent hook updates, keep no logs and discard state at Stop.
-    with closing(sqlite3.connect(os.path.join(data_dir, "turns.sqlite3"), timeout=0.18)) as db:
+    with closing(sqlite3.connect(os.path.join(data_dir, "turns.sqlite3"), timeout=.35)) as db:
         db.execute("BEGIN IMMEDIATE")
-        db.execute("CREATE TABLE IF NOT EXISTS turns (id TEXT PRIMARY KEY, at REAL, body TEXT)")
         if kind == "UserPromptSubmit":
-            db.execute("DELETE FROM turns WHERE at < ?", (now - 86400,))
-            db.execute("DELETE FROM turns WHERE id IN (SELECT id FROM turns ORDER BY at DESC LIMIT -1 OFFSET 127)")
-            state = initial(now, mode, stats) if mode != "关闭提速" else None
-        else:
+            db.execute("CREATE TABLE IF NOT EXISTS turns (id TEXT PRIMARY KEY, at REAL, body TEXT)")
+            db.execute("CREATE TABLE IF NOT EXISTS projects (id TEXT PRIMARY KEY, version TEXT, hints TEXT)")
+            db.execute("CREATE TABLE IF NOT EXISTS failures (id TEXT PRIMARY KEY, at REAL, version TEXT, signature TEXT)")
+            out = start(event, now, db, key)
+            db.commit()
+            return out
+        try:
             row = db.execute("SELECT body FROM turns WHERE id=?", (key,)).fetchone()
-            if not row:
-                return
-            state = json.loads(row[0])
-            out = process(state, event, now)
-        if kind == "Stop" or not state:
+        except sqlite3.OperationalError:
+            return
+        if not row:
+            return
+        state = json.loads(row[0])
+        if "tier" not in state:
+            return
+        # MCP events must refer to the active project. Do not take paths from hook arguments.
+        if event.get("_worker") and state["project"] != digest(os.path.normcase(event.get("cwd") or "")):
+            return
+        out = process(state, event, now)
+        memory = digest(state["project"], state["task"])
+        if kind == "Stop":
             db.execute("DELETE FROM turns WHERE id=?", (key,))
         else:
-            db.execute("INSERT OR REPLACE INTO turns VALUES(?,?,?)", (key, now, json.dumps(state)))
+            if kind == "PostToolUse" and state["mode"] != "观察":
+                if (state["verification"] == "检查通过" and not state["streak"]) or event.get("tool_name") == "apply_patch":
+                    db.execute("DELETE FROM failures WHERE id=?", (memory,))
+                    state["past"] = None
+                elif state["streak"] and state["last_error"] and state["stalled"] == 1:
+                    cwd = event.get("cwd")
+                    if state["project"] == digest(os.path.normcase(cwd or "")):
+                        revision = project.inspect(cwd)[1]
+                        if revision:
+                            db.execute("INSERT OR REPLACE INTO failures VALUES(?,?,?,?)",
+                                       (memory, now, revision, state["last_error"]))
+                            db.execute("DELETE FROM failures WHERE id IN (SELECT id FROM failures ORDER BY at DESC LIMIT -1 OFFSET 128)")
+            body = json.dumps(state)
+            if body != row[0]:
+                db.execute("UPDATE turns SET at=?,body=? WHERE id=?", (now, body, key))
         db.commit()
-    return out
+        return out
 
 
 def main():

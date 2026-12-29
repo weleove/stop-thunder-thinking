@@ -1,13 +1,13 @@
 {
   "name": "stop-thunder-thinking",
-  "version": "1.0.0",
-  "description": "为本地 Codex 减少重复查找、无效重试与过大的命令输出，引导模型尽快拿到验证结果。",
+  "version": "2.0.0",
+  "description": "按任务难度调整 Codex 工作流程，识别循环与重复失败，精简源码和日志，跟踪验证进展。",
   "skills": "./skills/",
   "hooks": "./hooks/hooks.json",
   "interface": {
     "displayName": "止雷提速",
     "shortDescription": "减少重复命令，尽早验证修复",
-    "longDescription": "在本地识别重复读文件、连续失败和长时间探索。支持快修、深查和观察模式，按需汇总耗时与命令数。",
+    "longDescription": "在本地识别重复读文件、反复搜索和连续失败。按任务难度调整探索预算，提供增量符号索引、源码节选、错误记录与检查结果。",
     "category": "Developer Tools",
     "logo": "./assets/bolt.svg",
     "composerIcon": "./assets/bolt.svg",
