@@ -1,0 +1,25 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "stop-thunder-thinking",
+  "version": "1.0.0",
+  "description": "为本地 Codex 减少重复查找、无效重试与过大的命令输出，引导模型尽快拿到验证结果。",
+  "keywords": ["codex", "效率", "调试", "重复命令", "hooks"],
+  "extensions": {
+    "com.openai": {
+      "hooks": "./hooks/hooks.json",
+      "interface": {
+        "displayName": "止雷提速",
+        "shortDescription": "减少重复命令，尽早验证修复",
+        "longDescription": "在本地识别重复读文件、连续失败和长时间探索。支持快修、深查和观察模式，按需汇总耗时与命令数。",
+        "category": "Developer Tools",
+        "logo": "./assets/bolt.svg",
+        "composerIcon": "./assets/bolt.svg",
+        "defaultPrompt": [
+          "定位并修复这个问题，跑一个能验证修复的最小测试。",
+          "找出上次失败的关键原因，换一种方法验证。",
+          "只分析这段代码的性能瓶颈，给出证据，不修改文件。"
+        ]
+      }
+    }
+  }
+}
