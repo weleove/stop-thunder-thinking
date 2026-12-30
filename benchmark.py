@@ -6,6 +6,8 @@ import math
 import os
 from pathlib import Path
 import statistics
+import sqlite3
+from contextlib import closing
 import subprocess
 import sys
 import tempfile
@@ -16,6 +18,7 @@ sys.path.insert(0, str(PLUGIN))
 import thunder
 import guard
 import project
+import impact
 
 
 def reductions(before, after):
@@ -51,6 +54,8 @@ def compare(path):
     lost = [k for k, p in pairs.items() if (p["baseline"]["accepted"] and not p["baseline"]["regression"]
             and not p["v2"]["accepted"]) or p["v2"]["regression"]]
     return dict(pairs=len(pairs), comparable=len(matched), passed=wins, lost_or_regressed=lost,
+                acceptance_pct={v: round(100*n/len(pairs), 1) for v, n in wins.items()},
+                input_tokens_saved=sum(p["baseline"]["tokens"] - p["v2"]["tokens"] for p in matched) if matched else None,
                 reductions_pct=savings, reached={k: savings[k] is not None and savings[k] >= target
                                                  for k, target in dict(waste=60, reads=80, tokens=40, seconds=30).items()},
                 quality_improved=not lost and wins["v2"] > wins["baseline"])
@@ -155,11 +160,48 @@ def replay(folder, measure_tokens):
     return output
 
 
+def impact_replay(folder):
+    """Paired full parse and incremental queries on the same synthetic tree."""
+    root = Path(folder, "java")
+    src = root / "core/src/main/java/example"
+    src.mkdir(parents=True)
+    (root / "pom.xml").write_text("<project/>", encoding="utf8")
+    (root / "core/pom.xml").write_text("<artifactId>core</artifactId>", encoding="utf8")
+    methods = "".join(f"public int get{j}() {{return {j};}}\n" for j in range(20))
+    for i in range(300):
+        (src / f"Item{i}.java").write_text("package example;\nclass Item%d {\n%s}\n" % (i, methods), encoding="utf8")
+    file = "core/src/main/java/example/Item1.java"
+    def measure(db):
+        start = time.perf_counter()
+        result = impact.analyze(str(root), file, db=db)
+        elapsed = (time.perf_counter() - start) * 1000
+        assert not result["partial"] and result["commands"] == [["mvn", "-pl", "core", "test"]]
+        return elapsed, result["cache"]
+    plain, cached = [], []
+    with closing(sqlite3.connect(Path(folder, "edges.sqlite3"))) as db:
+        first, _ = measure(db)
+        for i in range(5):
+            for conn in ((db, None) if i % 2 else (None, db)):
+                ms, facts = measure(conn)
+                (plain if conn is None else cached).append(ms)
+                if conn is not None:
+                    assert facts["reused"] == 300
+        (src / "Item2.java").write_text("package example;\nclass Item2 { Item1 value; }", encoding="utf8")
+        changed, counts = measure(db)
+        assert counts == {"changed": 1, "reused": 299}
+    return dict(files=300, initial_ms=round(first, 2), uncached=summary(plain), cached=summary(cached),
+                median_reduction_pct=reductions(statistics.median(plain), statistics.median(cached)),
+                one_change_ms=round(changed, 2), **counts)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--tokens", action="store_true", help="使用 cl100k_base 统计示例源码节选")
+    parser.add_argument("--impact", action="store_true", help="对比 300 文件的依赖分析耗时")
     parser.add_argument("--compare", help="读取配对实验 CSV，不发起模型调用")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as temp:
         outcome = compare(args.compare) if args.compare else replay(temp, args.tokens)
+        if args.impact and not args.compare:
+            outcome["impact"] = impact_replay(temp)
     print(json.dumps(outcome, ensure_ascii=False, indent=2))

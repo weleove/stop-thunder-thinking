@@ -34,6 +34,8 @@ class EvaluationTests(unittest.TestCase):
         self.assertTrue(all(result["reached"].values()))
         self.assertTrue(result["quality_improved"])
         self.assertEqual(result["comparable"], 1)
+        self.assertEqual(result["input_tokens_saved"], 40)
+        self.assertEqual(result["acceptance_pct"], {"baseline": 50, "v2": 100})
 
     def test_unified_exec_header(self):
         text = "Chunk ID: abc\nWall time: 1.23 seconds\nProcess exited with code 2\nOriginal token count: 9\nOutput:\nfail"

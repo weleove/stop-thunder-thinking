@@ -26,7 +26,7 @@ def build_file(name):
     return name in BUILD or name.endswith(MSBUILD + (".cmake", ".mk", ".gradle"))
 
 
-def detect(paths, sample):
+def detect(paths, sample, cached=None):
     """sample reads bounded, approved files only. Never interpolate matched text."""
     languages, builds, tests = set(), set(), set()
     for path in paths:
@@ -66,8 +66,11 @@ def detect(paths, sample):
         elif name == "pytest.ini":
             tests.add("pytest")
         if build_file(name) or (lower.endswith(JAVA + NATIVE) and TEST_FILE.search(lower)):
-            body = sample(path)
-            tests.update(label for label, pattern in FRAMEWORKS.items() if pattern.search(body))
+            labels = cached(path) if cached else None
+            if labels is None:
+                body = sample(path)
+                labels = [label for label, pattern in FRAMEWORKS.items() if pattern.search(body)]
+            tests.update(label for label in labels if label in FRAMEWORKS)
     tips = []
     if "Maven" in builds:
         tips.append("Maven 先选受影响模块 -pl，按需 -am，按测试类 -Dtest 筛选")

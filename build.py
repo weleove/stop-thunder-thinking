@@ -12,7 +12,7 @@ import yaml
 ROOT = Path(__file__).resolve().parent
 PLUGIN = ROOT / "plugins/stop-thunder-thinking"
 INSTALL = runpy.run_path(str(PLUGIN / "install.py"))
-FILES = (*INSTALL["FILES"], "README.md", "Install.cmd", "Install-Lite.cmd", "Uninstall.cmd")
+FILES = (*INSTALL["FILES"], "README.md", "Install.cmd", "Install-Lite.cmd", "Install-Auto.cmd", "Uninstall.cmd")
 
 
 def verify(read):
@@ -39,7 +39,7 @@ def verify(read):
         assert handler["type"] == "command" and handler["timeout"] == 3
         assert "guard.py" in handler["commandWindows"] and "guard.py" in handler["command"]
         assert handler.get("async", False) == (event == "PostToolUse")
-    skill = read("skills/fast-fix/SKILL.md").decode("utf-8")
+    skill = read("skills/fast-fix/SKILL.md").decode("utf-8").replace("\r\n", "\n")
     front, body = skill[4:].split("\n---", 1)
     meta = yaml.safe_load(front)
     assert meta["name"] == "fast-fix" and isinstance(meta["description"], str) and meta["description"].strip()

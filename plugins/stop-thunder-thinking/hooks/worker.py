@@ -19,12 +19,12 @@ TOOL = {
         "required": ["hook_event_name", "session_id", "turn_id", "cwd", "tool_name", "tool_input"]}}
 
 
-def dispatch(request, folder):
+def dispatch(request, folder, connection=None):
     name, params = request["method"], request.get("params", {})
     if name == "initialize":
         version = params.get("protocolVersion", "2025-06-18")
         return {"protocolVersion": version, "capabilities": {"tools": {}},
-                "serverInfo": {"name": "stop-thunder-local", "version": "2.1.0"}}
+                "serverInfo": {"name": "stop-thunder-local", "version": "2.2.0"}}
     if name == "ping":
         return {}
     if name == "tools/list":
@@ -37,12 +37,13 @@ def dispatch(request, folder):
     ev = {k: args[k] for k in TOOL["inputSchema"]["properties"] if k in args}
     ev["tool_input"] = {"command": args["tool_input"].get("command", "")}
     ev["_worker"] = True
-    result = guard.handle(ev, folder, time.time()) or {}
+    result = guard.handle(ev, folder, time.time(), connection) or {}
     return {"content": [{"type": "text", "text": json.dumps(result, ensure_ascii=False)}], "structuredContent": result}
 
 
 def serve():
     folder = os.environ.get("PLUGIN_DATA")
+    connection = None
     for line in sys.stdin.buffer:
         reply = {"jsonrpc": "2.0", "id": None}
         try:
@@ -52,12 +53,16 @@ def serve():
             if "id" not in request:
                 continue
             reply["id"] = request["id"]
-            reply["result"] = dispatch(request, folder)
+            if connection is None and folder and os.path.isabs(folder) and request.get("method") == "tools/call":
+                connection = guard.connect(folder)
+            reply["result"] = dispatch(request, folder, connection)
         except LookupError:
             reply["error"] = {"code": -32601, "message": "Unknown method or tool"}
         except (OSError, ValueError, TypeError, AttributeError, sqlite3.Error, RecursionError):
             reply["error"] = {"code": -32602, "message": "Invalid event or storage unavailable"}
         print(json.dumps(reply), flush=True)
+    if connection:
+        connection.close()
 
 
 if __name__ == "__main__":

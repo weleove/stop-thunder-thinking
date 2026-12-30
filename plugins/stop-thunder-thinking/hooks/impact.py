@@ -1,9 +1,10 @@
 """On-demand, bounded dependency analysis. Results are data, never shell input to this plugin."""
 from collections import defaultdict, deque
-import os
 import posixpath as pp
 import re
 
+import buildinfo
+import dependency
 import project
 import toolchains
 
@@ -11,8 +12,7 @@ NAME = r"[A-Za-z0-9_][A-Za-z0-9_.+-]*"
 MODULE = re.compile(NAME + r"(?:/" + NAME + r")*")
 JAVA_NAME = re.compile(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*")
 CONFIG = ("pom.xml", "build.gradle", "build.gradle.kts")
-GTEST = re.compile(r"^\s*TEST(?:_F)?\s*\(\s*(\w+)\s*,\s*(\w+)\s*\)", re.M)
-INCLUDE = re.compile(r'^\s*#\s*include\s*["<]([^">\n]+)[">]', re.M)
+INCLUDE = dependency.INCLUDE
 
 
 def reachable(start, edges):
@@ -33,47 +33,22 @@ def owner(path, configs):
         directory = pp.dirname(directory)
 
 
-def java(root, path, docs, report):
-    configs = {pp.dirname(p): p for p in docs if pp.basename(p) in CONFIG}
-    module = owner(path, configs)
-    config = configs.get(module, "")
-    packages, imports, classes, reverse = {}, {}, defaultdict(set), defaultdict(set)
-    for p, text in docs.items():
-        if not p.lower().endswith((".java", ".kt")):
+def java(root, paths, docs, report, configs, reverse):
+    module = owner(paths[0], configs)
+    affected = reachable(paths, reverse)
+    tests = defaultdict(set)
+    names = {(dependency.stem(p), docs.facts[p]["package"]) for p in paths}
+    for p, info in docs.facts.items():
+        if "symbol" not in info:
             continue
-        package = re.search(r"(?m)^\s*package\s+([\w.]+)", text)
-        packages[p] = package[1] if package else ""
-        imports[p] = re.findall(r"(?m)^\s*import\s+(?:static\s+)?([\w.*]+)", text)
-        classes[(packages[p], pp.splitext(pp.basename(p))[0])].add(p)
-    for p in packages:
-        for item in imports[p]:
-            parts = item.split(".")
-            if item.endswith(".*"):
-                continue
-            for i in range(len(parts)-1, 0, -1):
-                for src in classes.get((".".join(parts[:i]), parts[i]), ()):
-                    reverse[src].add(p)
-        # Same-package references and wildcard imports need a name match in the body.
-        prefixes = [packages[p]] + [item[:-2] for item in imports[p] if item.endswith(".*")]
-        words = set(re.findall(r"\b[A-Z]\w*\b", docs[p]))
-        for prefix in prefixes[:16]:
-            for word in words:
-                for src in classes.get((prefix, word), ()):
-                    if prefix != packages[p] or owner(src, configs) == owner(p, configs):
-                        reverse[src].add(p)
-    affected = reachable([path], reverse)
-    base = pp.splitext(pp.basename(path))[0]
-    tests = []
-    for p, package in packages.items():
-        name = pp.splitext(pp.basename(p))[0]
-        if owner(p, configs) != module:
-            continue
-        if (name in (base+"Test", base+"Tests", "Test"+base, base+"Spec") and package == packages[path]
-                or p in affected and ("/src/test/" in "/"+p or name.endswith(("Test", "Tests", "Spec")))):
-            full = (package + "." if package else "") + name
+        name, mod = dependency.stem(p), owner(p, configs)
+        named = mod == module and any(info["package"] == pkg and name in
+            (base+"Test", base+"Tests", "Test"+base, base+"Spec") for base, pkg in names)
+        if named or p in affected and ("/src/test/" in "/"+p or name.endswith(("Test", "Tests", "Spec"))):
+            pkg = dependency.package(docs[p])
+            full = (pkg + "." if pkg else "") + name
             if JAVA_NAME.fullmatch(full):
-                tests.append(full)
-    tests.sort()
+                tests[mod].add(full)
     requires, clients = set(), set()
     # Resolve literal Maven artifact identifiers and Gradle project dependencies only.
     artifacts, deps = {}, defaultdict(set)
@@ -88,16 +63,33 @@ def java(root, path, docs, report):
             deps[mod].update(item.replace(":", "/") for item in re.findall(r"""project\s*\(?\s*['"]:([\w.:-]+)['"]""", doc))
     graph = {m: {artifacts.get(item, item) for item in values} & configs.keys() for m, values in deps.items()}
     requires.update(reachable([module], graph) - {module})
+    downstream = defaultdict(set)
     for src, values in graph.items():
         for dest in values:
-            if dest == module:
-                clients.add(src)
+            downstream[dest].add(src)
+    clients.update(reachable([module], downstream) - {module})
     clients.update(owner(p, configs) for p in affected if owner(p, configs) != module)
-    report.update(module=module or ".", package=packages[path], imports=imports[path][:40],
+    imports = sorted({i for p in paths for i in dependency.IMPORT.findall(docs[p])})
+    report.update(module=module or ".", package=dependency.package(docs[paths[0]]), imports=imports[:40],
                   dependencies=sorted(requires)[:40], dependents=sorted(clients)[:40],
-                  affected=sorted(affected-{path})[:40], test_classes=tests[:20])
-    if len(tests) > 8 or len(affected) > 41 or len(imports[path]) > 40:
+                  affected=sorted(affected-set(paths))[:40], test_classes=sorted(tests[module])[:20],
+                  downstream_tests={m or ".": sorted(tests[m])[:20] for m in sorted(clients)[:40] if tests[m]})
+    if max(len(clients), len(requires), len(affected-set(paths)), len(imports)) > 40:
         report["partial"] = True
+    for mod in [module] + sorted(clients)[:40]:
+        selected = sorted(tests[mod])
+        if len(selected) > 8:
+            report["partial"] = True
+        command = java_command(root, mod, configs, graph.get(mod), selected, report)
+        if command:
+            # Keep broad regression suggestions distinct from targeted test runs.
+            group = "commands" if mod == module or selected else "regression_commands"
+            if command not in report[group]:
+                report[group].append(command)
+
+
+def java_command(root, module, configs, requires, tests, report):
+    config = configs.get(module, "")
     if not config or (module and not MODULE.fullmatch(module)):
         return
     if config.endswith("pom.xml"):
@@ -120,11 +112,11 @@ def java(root, path, docs, report):
             cmd.append(":" + module.replace("/", ":") + ":test" if module else "test")
         for test in tests[:8]:
             cmd += ["--tests", test]
-    report["commands"].append(cmd)
+    return cmd
 
 
-def native(path, docs, report, build_dir):
-    by_name, reverse, linked = defaultdict(set), defaultdict(set), defaultdict(set)
+def native(paths, docs, report, build_dir, reverse):
+    by_name, linked = defaultdict(set), defaultdict(set)
     targets, cases, discovery = defaultdict(set), {}, set()
     origins = defaultdict(set)
     for p in docs:
@@ -138,11 +130,7 @@ def native(path, docs, report, build_dir):
         return {s for s in by_name.get(pp.basename(item), ()) if ("/"+s).endswith("/"+item)}
 
     for p, text in docs.items():
-        if p.lower().endswith(toolchains.NATIVE):
-            for header in INCLUDE.findall(text):
-                for origin in resolve(p, header):
-                    reverse[origin].add(p)
-        elif p.lower().endswith(("cmakelists.txt", ".cmake")):
+        if p.lower().endswith(("cmakelists.txt", ".cmake")):
             doc = re.sub(r"(?m)#.*$", "", text)
             for op, args in re.findall(r"(?i)\b(add_library|add_executable|target_sources|target_link_libraries|add_test|gtest_discover_tests|gtest_add_tests)\s*\(([^()]*)\)", doc):
                 words = [item.strip('"') for item in args.split()]
@@ -177,23 +165,28 @@ def native(path, docs, report, build_dir):
                 for item in inputs.split():
                     targets[target].update(resolve(p, item))
                     linked[item].add(target)
-    affected = reachable([path], reverse)
+    buildinfo.augment(docs, build_dir, targets, linked, origins, reverse, report)
+    affected = reachable(paths, reverse)
     direct = {name for name, sources in targets.items() if affected & sources}
     impacted = reachable(direct, linked)
     test_targets = (set(cases.values()) | discovery) & impacted
     tests = {name for name, target in cases.items() if target in impacted and re.fullmatch(NAME, name)}
     # Only suggest test names present in impacted sources or linked test targets.
     sources = affected | {p for t in impacted for p in targets[t]}
-    filters = {a+"."+b for p in sources for a,b in GTEST.findall(docs[p])}
+    filters = {a+"."+b for p in sources if docs.facts.get(p, {}).get("gtest")
+               for a, b in dependency.GTEST.findall(docs[p])}
     if discovery & impacted:
         tests.update(filters)
-    report.update(includes=INCLUDE.findall(docs[path])[:40], affected=sorted(affected-{path})[:40],
+    includes = sorted({h for p in paths for h in INCLUDE.findall(docs[p])})
+    links = sorted(k for k, v in linked.items() if v & direct)
+    report.update(includes=includes[:40], affected=sorted(affected-set(paths))[:40],
                   targets=sorted(direct)[:40], linked_targets=sorted(impacted-direct)[:40],
-                  links=sorted(k for k, v in linked.items() if v & direct)[:40], ctest=sorted(tests)[:20],
+                  links=links[:40], ctest=sorted(tests)[:20],
                   gtest_filter=":".join(sorted(filters)[:8]))
     commands = report["commands"]
     active = direct | test_targets
-    if len(active) > 12 or len(tests) > 20 or len(filters) > 8 or len(affected) > 41:
+    if (len(active) > 12 or len(tests) > 20 or len(filters) > 8
+            or max(len(affected-set(paths)), len(links), len(includes), len(impacted-direct)) > 40):
         report["partial"] = True
     usable = {t for t in active if MODULE.fullmatch(t)
               and t.lower() not in {"clean", "install", "uninstall", "rebuild", "distclean"}}
@@ -215,40 +208,71 @@ def native(path, docs, report, build_dir):
         report["notes"].append("核对测试二进制后使用 --gtest_filter。参数化用例先列出实际名称。")
 
 
-def analyze(root, file=None, build_dir="build"):
-    paths, _, complete = project.inspect(root, limit=6000, seconds=2)
-    report = dict(project.profile(root, paths), partial=not complete)
+def analyze(root, file=None, build_dir="build", db=None):
     if not file:
-        return report
-    if not project.safe(root, file) or not MODULE.fullmatch(build_dir.replace("\\", "/")):
-        raise ValueError("请选择项目内普通源文件和相对构建目录")
-    path = pp.normpath(file.replace("\\", "/"))
-    lower = path.lower()
-    if not lower.endswith((".java", ".kt") + toolchains.NATIVE):
-        raise ValueError("影响分析支持 Java、Kotlin 和 C/C++ 源文件或头文件")
-    docs, left = {}, 8_000_000
-    jvm = lower.endswith((".java", ".kt"))
-    for p, meta in sorted(paths, key=lambda item: (item[0] != path, not toolchains.build_file(item[0]), item[0])):
-        if jvm and not (pp.basename(p) in CONFIG or p.lower().endswith((".java", ".kt"))):
-            continue
-        if not jvm and not (toolchains.build_file(p) or p.lower().endswith(toolchains.NATIVE)):
-            continue
-        if meta[0] > min(left, 512000) or not project.safe(root, p):
-            report["partial"] = True
-            continue
-        text = project.sample_text(root, p, meta[0])
-        if not text and meta[0]:
-            report["partial"] = True
-            continue
-        docs[p] = text
-        left -= meta[0]
-    if path not in docs:
-        raise ValueError("指定文件未进入有限扫描，请检查大小、编码、大小写，或缩小 --root")
-    report.update(file=path, commands=[], notes=[])
-    if jvm:
-        java(root, path, docs, report)
+        paths, _, complete = project.inspect(root, limit=6000, seconds=2)
+        return dict(project.profile(root, paths), partial=not complete)
+    files = [file] if isinstance(file, str) else list(file)
+    if len(files) > 64 or not MODULE.fullmatch(build_dir.replace("\\", "/")):
+        raise ValueError("请选择至多 64 个文件和相对构建目录")
+    focus = {}
+    for item in files:
+        hit = project.safe(root, item)
+        if not hit or not item.lower().endswith((".java", ".kt") + toolchains.NATIVE):
+            raise ValueError("请选择项目内普通 Java、Kotlin 或 C/C++ 源文件或头文件")
+        focus[pp.normpath(item.replace("\\", "/"))] = project.stamp(hit[1])
+    paths, _, complete = project.inspect(root, limit=6000, seconds=2, focus=focus)
+    entries = dict(paths)
+    if not complete:
+        # Pinned files and their module manifests survive an unrelated scan limit.
+        for path in focus:
+            parent = pp.dirname(path)
+            for _ in range(48):
+                for name in CONFIG + ("CMakeLists.txt",):
+                    candidate = pp.join(parent, name)
+                    if candidate not in entries:
+                        hit = project.safe(root, candidate)
+                        if hit:
+                            entries[candidate] = project.stamp(hit[1])
+                if not parent:
+                    break
+                parent = pp.dirname(parent)
+    # Windows DirEntry.stat and lstat can supply different file IDs. Keep the
+    # enumerated stamp stable when an existing file moves in or out of focus.
+    for name, stamp in focus.items():
+        entries.setdefault(name, stamp)
+    docs = dependency.Documents(root, entries.items(), focus, db, complete)
+    if not focus.keys() <= docs.facts.keys():
+        raise ValueError("指定文件超出读取预算或不可读，请缩小 --root")
+    configs = {pp.dirname(p): p for p in docs if pp.basename(p) in CONFIG}
+    reverse = dependency.reverse_edges(docs.facts, lambda path: owner(path, configs))
+    groups = defaultdict(list)
+    for path in focus:
+        groups[owner(path, configs) if path.lower().endswith((".java", ".kt")) else None].append(path)
+    reports = []
+    for module, selected in groups.items():
+        item = dict(files=selected, commands=[], regression_commands=[], notes=[], partial=False)
+        if module is None:
+            native(selected, docs, item, build_dir, reverse)
+        else:
+            java(root, selected, docs, item, configs, reverse)
+        reports.append(item)
+    if len(reports) == 1:
+        report = reports[0]
     else:
-        native(path, docs, report, build_dir)
+        report = dict(files=list(focus), groups=reports, partial=any(r["partial"] for r in reports))
+        for key in ("commands", "regression_commands", "notes"):
+            report[key] = []
+            for item in reports:
+                for value in item[key]:
+                    if value not in report[key]:
+                        report[key].append(value)
+    if len(focus) == 1:
+        report["file"] = next(iter(focus))
+    report.update(toolchains.detect(entries, lambda p: (docs.get(p) or "")[:24576],
+                                    lambda p: docs.facts.get(p, {}).get("frameworks")))
+    report["cache"] = dict(changed=docs.changed, reused=docs.reused)
+    report["partial"] |= docs.partial
     if report["partial"] or not report["commands"]:
         report["notes"].append("证据不完整，请核对项目配置和目标，扩大必要的回归范围。")
     return report

@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "stop-thunder-thinking",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "description": "识别项目构建与测试工具，按改动范围推荐验证步骤，减少重复探索，提取源码和日志中的关键线索。",
   "keywords": [
     "codex",
@@ -16,7 +16,7 @@
       "interface": {
         "displayName": "止雷提速",
         "shortDescription": "减少重复命令，尽早验证修复",
-        "longDescription": "识别 Java 和 C/C++ 项目的模块、头文件、构建目标和相关测试。按任务难度调整探索范围，识别重复操作，跟踪验证结果。",
+        "longDescription": "增量分析 Java 和 C/C++ 依赖，批量推荐验证命令。从日志定位源码，按进展调整探索预算，跟踪未复测的失败。",
         "category": "Developer Tools",
         "logo": "./assets/bolt.svg",
         "composerIcon": "./assets/bolt.svg",

@@ -1,5 +1,6 @@
 """2.1 fixtures run without a compiler, project scripts, network or persistent user data."""
 from contextlib import closing
+import os
 import json
 from pathlib import Path
 import sqlite3
@@ -245,5 +246,6 @@ class Toolchains(unittest.TestCase):
             install.stage(self.home / "store", mode)
             src = self.home / "store" / ("runtime-" + mode) / install.NAME
             result = subprocess.run([sys.executable, "-I", "-S", "-B", "-X", "utf8", str(src/"thunder.py"),
-                                     "impact", "src/Main.java"], check=True, capture_output=True, cwd=self.root)
+                                     "impact", "src/Main.java"], check=True, capture_output=True, cwd=self.root,
+                                    env=dict(os.environ, CODEX_HOME=str(self.home)))
             self.assertEqual(json.loads(result.stdout)["commands"], [["mvn", "test"]])
