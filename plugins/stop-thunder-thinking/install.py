@@ -6,6 +6,8 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import tempfile
+import threading
 
 NAME = "stop-thunder-thinking"
 MARKET = "stop-thunder-local"
@@ -14,6 +16,7 @@ HERE = Path(__file__).resolve().parent
 FILES = ("plugin.json", ".codex-plugin/plugin.json", "assets/bolt.svg",
          "hooks/hooks.json", "hooks/guard.py", "hooks/policy.py", "hooks/project.py",
          "hooks/toolchains.py", "hooks/impact.py", "hooks/diagnostics.py",
+         "hooks/dependency.py", "hooks/buildinfo.py",
          "hooks/worker.py", "thunder.py", "install.py", "skills/fast-fix/SKILL.md")
 
 
@@ -57,11 +60,15 @@ def configure_engine(target, engine):
         definition["hooks"][kind][0]["hooks"] = [
             dict(type="mcp_tool", server="stop-thunder-local", tool="on_event", input=args, timeout=3)]
     manifest.write_text(json.dumps(definition, indent=2, ensure_ascii=False), encoding="utf8")
-    server = dict(type="stdio", command="python" if os.name == "nt" else "python3",
+    server = dict(type="stdio", command="python.exe" if os.name == "nt" else "python3",
                   args=["-I", "-S", "-B", "-X", "utf8", "${PLUGIN_ROOT}/hooks/worker.py"])
     output = {"$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
               "mcpServers": {"stop-thunder-local": server}}
     (target / "mcp.json").write_text(json.dumps(output, indent=2), encoding="utf8")
+    compat = target / ".codex-plugin/plugin.json"
+    data = json.loads(compat.read_text(encoding="utf8"))
+    data["mcpServers"] = "./mcp.json"
+    compat.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf8")
 
 
 def stage(root, engine="command"):
@@ -85,11 +92,73 @@ def stage(root, engine="command"):
     manifest.write_text(json.dumps(table, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
+def connected(exe, env, folder):
+    """Ask an isolated Codex host to list actual tools, without starting a turn."""
+    packets = [
+        dict(id=1, method="initialize", params={"clientInfo": {"name": "thunder_probe", "version": "1"}}),
+        dict(method="initialized", params={}),
+        dict(id=2, method="mcpServerStatus/list", params={}),
+    ]
+    proc = subprocess.Popen([exe, "app-server", "--stdio"], cwd=folder, env=env,
+                            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                            text=True, encoding="utf8", errors="replace")
+    ready = threading.Event()
+
+    def receive():
+        for line in proc.stdout:
+            try:
+                message = json.loads(line)
+                if message.get("id") == 2:
+                    for server in message.get("result", {}).get("data", []):
+                        if (server.get("name") == MARKET and not server.get("toolsError")
+                                and "on_event" in server.get("tools", {})):
+                            ready.set()
+                    break
+            except (ValueError, TypeError, AttributeError):
+                continue
+
+    reader = threading.Thread(target=receive, daemon=True)
+    reader.start()
+    try:
+        for packet in packets:
+            proc.stdin.write(json.dumps(packet) + "\n")
+        proc.stdin.flush()
+        reader.join(12)
+        return ready.is_set()
+    finally:
+        proc.stdin.close()
+        try:
+            proc.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+        reader.join(1)
+        proc.stdout.close()
+
+
+def auto_engine(exe, home):
+    """Probe with only this plugin installed. Do not start other configured servers."""
+    try:
+        home.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=home) as tmp:
+            root = Path(tmp) / "source"
+            stage(root, "mcp")
+            env = dict(os.environ, CODEX_HOME=tmp)
+            for args in (["marketplace", "add", str(root)], ["add", SELECTOR]):
+                subprocess.run([exe, "plugin", *args], env=env, cwd=tmp, check=True, timeout=25,
+                               stdin=subprocess.DEVNULL, capture_output=True)
+            if connected(exe, env, tmp):
+                return "mcp"
+    except (OSError, RuntimeError, subprocess.SubprocessError):
+        pass
+    return "lite"
+
+
 def main():
     parser = argparse.ArgumentParser(description="止雷提速 · 本地安装与卸载")
     parser.add_argument("--codex", help="codex.exe 路径")
-    parser.add_argument("--engine", choices=("command", "lite", "mcp"), default="command",
-                        help="command 完整模式，lite 取消命令前的等待，mcp 为实验性常驻进程")
+    parser.add_argument("--engine", choices=("command", "lite", "mcp", "auto"), default="command",
+                        help="command 完整模式，lite 轻量模式，mcp 常驻模式，auto 实测连接后选择 mcp 或 lite")
     parser.add_argument("--remove", action="store_true", help="卸载插件并取消注册专用本地市场")
     args = parser.parse_args()
     exe = args.codex or find_codex()
@@ -114,6 +183,9 @@ def main():
         return
     if sys.version_info < (3, 9):
         raise RuntimeError("请使用 Python 3.9 或更高版本。")
+    if args.engine == "auto":
+        args.engine = auto_engine(exe, home)
+        print("隔离检测已连接常驻服务。" if args.engine == "mcp" else "未确认常驻工具可用，自动切换为轻量模式。")
     stage(root, args.engine)
     run("marketplace", "add", str(root))
     run("add", SELECTOR)

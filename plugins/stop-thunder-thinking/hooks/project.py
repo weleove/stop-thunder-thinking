@@ -5,6 +5,7 @@ import os
 import re
 import stat
 import time
+from collections import deque
 import toolchains
 
 EXTENSIONS = r"[cm]?[jt]sx?|vue|svelte|py|go|rs|java|kt|kts|cpp|cc|cxx|c\+\+|c|h|hh|hpp|hxx|ipp|inl|tpp|ixx|cs|rb|php|swift|dart|css|scss|html|sql|md|toml|yaml|yml"
@@ -58,14 +59,16 @@ def stamp(info):
     return (info.st_size, info.st_mtime_ns, info.st_ino)
 
 
-def inspect(root, limit=400, seconds=.045):
+def inspect(root, limit=400, seconds=.045, focus=()):
     """Build a bounded revision from metadata, not contents. Partial revisions cannot revive memory."""
     if not local(root):
         return [], None, False
     deadline = time.monotonic() + seconds
-    paths, pending, visited = [], [("", 0)], 0
+    paths, pending, visited = [], deque([("", 0)]), 0
+    complete = True
+    priority = {"/".join(p.split("/")[:n]) + "/" for p in focus for n in range(1, len(p.split("/")))}
     while pending:
-        prefix, depth = pending.pop(0)
+        prefix, depth = pending.popleft()
         try:
             with os.scandir(os.path.join(root, prefix)) as entries:
                 for item in entries:
@@ -79,16 +82,18 @@ def inspect(root, limit=400, seconds=.045):
                     if stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & 1024:
                         continue
                     if stat.S_ISDIR(info.st_mode):
-                        if depth >= 10:
-                            return paths, None, False
-                        pending.append((name + "/", depth + 1))
+                        if depth >= 48:
+                            complete = False
+                            continue
+                        add = pending.appendleft if name + "/" in priority else pending.append
+                        add((name + "/", depth + 1))
                     elif stat.S_ISREG(info.st_mode) and (SOURCE.search(name) or toolchains.build_file(item.name)
                                                         or item.name in ("go.mod", "pytest.ini")
                                                         or item.name.endswith((".json", ".lock"))):
                         paths.append((name, stamp(info)))
         except OSError:
-            return paths, None, False
-    return paths, digest(sorted(paths)), True
+            complete = False
+    return paths, digest(sorted(paths)) if complete else None, complete
 
 
 def sample_text(root, name, limit):
@@ -224,15 +229,19 @@ def index(root, db, term=None):
     project = digest(os.path.normcase(os.path.abspath(root)))
     files, _, complete = inspect(root, limit=6000, seconds=2)
     current, matches = set(), []
+    terms = term if isinstance(term, list) else ([term] if term else [])
+    wanted = {digest(t): t for t in terms[:6]}
+    found = {}
     refreshed = reused = skipped = size = 0
     for path, meta in files:
         if not SOURCE.search(path) or not safe(root, path):
             continue
-        key, version = digest(path), digest("2.1", meta)
+        key, version = digest(path), digest("2.2", meta)
         current.add(key)
         row = db.execute("SELECT stamp,refs FROM symbols WHERE project=? AND file=?", (project, key)).fetchone()
         if row and row[0] == version:
-            refs = json.loads(row[1])
+            refs, truncated = json.loads(row[1])
+            skipped += int(truncated)
             reused += 1
         else:
             if meta[0] > 512000 or size + meta[0] > 8000000:
@@ -244,22 +253,29 @@ def index(root, db, term=None):
                 skipped += 1
                 continue
             size += meta[0]
-            refs = {}
+            refs, truncated = {}, False
             for n, name in declarations(lines, path):
                 refs.setdefault(digest(name), n)
                 if len(refs) >= 500:
                     skipped += 1
+                    truncated = True
                     break
-            db.execute("INSERT OR REPLACE INTO symbols VALUES(?,?,?,?)", (project, key, version, json.dumps(refs)))
+            db.execute("INSERT OR REPLACE INTO symbols VALUES(?,?,?,?)", (project, key, version, json.dumps([refs, truncated])))
             refreshed += 1
-        if term and digest(term) in refs and len(matches) < 20:
-            matches.append([path, refs[digest(term)]])
+        for symbol in wanted:
+            if symbol not in refs:
+                continue
+            if len(matches) < 20:
+                matches.append([path, refs[symbol]])
+                found.setdefault(wanted[symbol], []).append([path, refs[symbol]])
+            else:
+                skipped += 1
     if complete:
         obsolete = [r[0] for r in db.execute("SELECT file FROM symbols WHERE project=?", (project,)) if r[0] not in current]
         db.executemany("DELETE FROM symbols WHERE project=? AND file=?", [(project, k) for k in obsolete])
     db.commit()
     return {"changed": refreshed, "reused": reused, "partial": not complete or bool(skipped), "skipped": skipped,
-            "matches": matches, "markers": hints(root, files=files)}
+            "matches": matches, "markers": hints(root, files=files), **({"symbols": found} if isinstance(term, list) else {})}
 
 
 def excerpt(lines, line, radius=8, budget=4200, path=""):

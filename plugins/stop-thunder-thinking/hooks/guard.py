@@ -5,7 +5,7 @@ import re
 import sqlite3
 import sys
 import time
-from contextlib import closing
+from contextlib import closing, nullcontext
 
 
 # Support -I without adding the user's current working directory to sys.path.
@@ -16,6 +16,9 @@ import diagnostics
 from project import digest
 
 TAG = re.compile(r"^\s*(?:\[(快修|深查|观察|关闭提速|统计)\]|【(快修|深查|观察|关闭提速|统计)】)")
+ALTERNATIVES = {"rg": "Select-String" if os.name == "nt" else "grep",
+                "mvn": "项目的 mvnw", "gradle": "项目的 gradlew", "pytest": "python -m pytest",
+                "python3": "python", "grep": "Select-String" if os.name == "nt" else "git grep"}
 CODE = re.compile(r"文案|样式|架构|并发|迁移|错别字|颜色|css|修复|改动|代码|项目|仓库|测试|实现|排查|调试|报错|崩溃|脚本|插件|函数|编译|构建|开发|接口|优化|重构|部署|前端|后端|文件|"
                   r"\b(?:fix|build|implement|repo|code|test|error|debug|refactor|bug|patch|lint|crash|gradlew?|mvnw?|cmake|ctest|javac|msbuild|gtest)\b", re.I)
 READ = re.compile(r"^(?:rg|findstr|grep|git\s+(?:status|diff|log|show|grep|ls-files)|"
@@ -99,7 +102,7 @@ def initial(now, mode, stats, strategy, project_id, task, past):
                 reads=0, duplicates=0, blocked=0, tips=0, sent=[], recent=[], series=[],
                 skipped=[], cache=[], retry=None, queries=[], checks={}, verification="尚未检查", improved=0,
                 idle=0, stalled=0, errors=[], last_error=None, project=project_id, task=task,
-                past=past, revisits=0, **strategy)
+                past=past, revisits=0, phase="定位", hook_ms=0, **strategy)
 
 
 def static_read(cmd):
@@ -196,6 +199,13 @@ def after(state, key, cmd, response, now):
             state["cache"] = []
     prior_improvements = state["improved"]
     extra = policy.assess(state, key, cmd, scan, code, failed, repeated, read, check, count, ran)
+    elapsed = max(0, int(now - state["start"]))
+    if (check and (failed or state["verified"])) or (read and not failed and output.strip() and not repeated):
+        state.setdefault("evidence_at", elapsed)
+    if state["verified"]:
+        state.setdefault("passed_at", elapsed)
+    if state["ran_tests"]:
+        state.setdefault("tests_at", elapsed)
     if state["improved"] > prior_improvements:
         state["streak"] = 1 if failed else 0
     if state["mode"] == "观察":
@@ -203,6 +213,9 @@ def after(state, key, cmd, response, now):
     reads, calls, seconds = state["limit"]
     # Send at most one targeted suggestion per result and four per turn.
     missing = re.search(r"commandnotfoundexception|command not found|not recognized as|无法将.{0,80}识别为", scan, re.I)
+    tool = cmd.split(maxsplit=1)[0].lower().removesuffix(".exe")
+    if tool in ALTERNATIVES and (failed and missing or code == 0 or no_match):
+        state["_tool"] = (tool, bool(failed and missing))
     rg_missing = missing and re.match(r"^rg(?:\.exe)?\s", cmd, re.I) and os.name == "nt"
     fallback = ("当前终端找不到 rg。直接用 Get-ChildItem 限定目录，配合 Select-String 或 Select-Object -First，避免重复探测。"
                 if rg_missing else "疑似缺少命令。核对当前终端和项目自带工具，用已有等价命令继续，避免重复尝试同一调用。")
@@ -211,7 +224,7 @@ def after(state, key, cmd, response, now):
          "上次在相同代码状态下该命令也出现了相同错误。先验证不同原因，勿原样反复重试。"),
         *extra,
         (failed and missing, "missing", fallback),
-        (check and state["verification"] == "检查结果未知" and diagnostics.EMPTY.search(scan), "empty",
+        (check and state["verification"] in ("复用已有结果", "未执行有效测试"), "empty",
          "未确认有用例执行。核对测试模块、构建配置和过滤条件，先列出可用测试，再复跑原用例。"),
         (state["streak"] >= 2, "errors", "连续两次疑似失败。先区分命令、环境与代码错误，保留首个有效报错，用一个不同的最小实验验证新假设。"),
         (repeated and read, "repeat", "相同查询刚返回过相同内容。复用上次结果，只补缺失的行或调用点。"),
@@ -234,14 +247,24 @@ def process(state, event, now):
         if state["stats"] or state["mode"] == "观察":
             elapsed = max(0, int(now - state["start"]))
             first = f"首次命令前 {state['first']}秒 · " if "first" in state else ""
+            milestones = "".join(f" · {label} {state[field]}秒" for field, label in (
+                ("evidence_at", "首次线索"), ("patch_at", "首次补丁"), ("passed_at", "首次检查通过"),
+                ("tests_at", "首次实测通过")) if field in state)
+            lookups = state.get("lookups", 0)
+            repeats = state.get("repeat_lookups", 0)
+            ratio = f" · 重复查询 {repeats}/{lookups} ({repeats/lookups:.0%})" if lookups else ""
             return {"systemMessage": (
                 f"止雷提速 · {state['mode']} | {elapsed // 60}分{elapsed % 60:02d}秒 | "
                 f"{first}命令 {state['shells']} · 补丁调用 {state['patches']} · 近重复 {state['duplicates']} · "
-                f"重复读取 {state['revisits']} · {state['tier']} · 最近状态 {state['verification']} · 疑似失败 {state['failures']} · 提醒 {state['tips']} · 跳过 {state['blocked']}")}
+                f"重复读取 {state['revisits']} · {state['tier']} · 最近状态 {state['verification']} · 疑似失败 {state['failures']} · 提醒 {state['tips']} · 跳过 {state['blocked']}"
+                f" · {state.get('phase', '定位')} · 重复失败 {state.get('repeat_failures', 0)}"
+                f" · 待复测 {len(state.get('pending', {}))}{'+' if state.get('overflow') else ''}"
+                f"{ratio}{milestones} · 钩子处理约 {state.get('hook_ms', 0):.1f}ms")}
         return
     if tool == "apply_patch" and kind == "PostToolUse":
+        state.setdefault("patch_at", max(0, int(now - state["start"])))
         state.update(patches=state["patches"] + 1, reads=0, streak=0, series=[], recent=[], skipped=[],
-                     queries=[], cache=[], retry=None, verification="改后待检查", last_error=None)
+                     queries=[], cache=[], retry=None, verification="改后待检查", last_error=None, phase="修改", idle=0)
         return
     if tool != "Bash":
         return
@@ -261,6 +284,7 @@ def process(state, event, now):
             return
         return before(state, key, cmd, now, cwd, bool(event.get("_worker")))
     if kind == "PostToolUse":
+        state["_check_key"] = key
         return after(state, key, cmd, event.get("tool_response"), now)
 
 
@@ -272,23 +296,34 @@ def start(event, now, db, key):
         return
     cwd = event.get("cwd")
     project_id = digest(os.path.normcase(cwd or ""))
+    tool_scope = project_id
+    if os.environ.get("THUNDER_SHARE_TOOLS") == "1":
+        tool_scope = digest("tools", os.name, os.environ.get("PATH"), os.environ.get("VIRTUAL_ENV"))
     clean = prompt
     while TAG.match(clean):
         clean = clean[TAG.match(clean).end():]
     task = digest(" ".join(clean.split()))
     strategy = policy.plan(clean, mode)
-    history = None
+    prior = history = None
     out = None
     if coding and mode != "观察":
         info = project.hints(cwd, db, project_id)
+        for (name,) in db.execute("SELECT tool FROM missing WHERE project=? AND at>? ORDER BY at DESC LIMIT 3",
+                                  (tool_scope, now - 3600)):
+            if name in ALTERNATIVES:
+                info += f" 近期未找到 {name}，可先用{ALTERNATIVES[name]}。"
         prior = db.execute("SELECT version,signature FROM failures WHERE id=? AND at>=?",
                            (digest(project_id, task), now - 86400)).fetchone()
         if prior:
             revision = project.inspect(cwd)[1]
             if revision and prior[0] == revision:
-                history = prior[1]
+                history = prior[1].split(":")[-1]
         out = context("UserPromptSubmit", advice(mode, strategy, info, history))
     body = initial(now, mode, stats, strategy, project_id, task, history)
+    body["tool_scope"] = tool_scope
+    if prior and history and ":" in prior[1]:
+        body["pending"] = {prior[1].split(":")[0]: history}
+    db.execute("DELETE FROM missing WHERE at<=?", (now - 3600,))
     db.execute("DELETE FROM turns WHERE at < ?", (now - 86400,))
     db.execute("DELETE FROM turns WHERE id IN (SELECT id FROM turns ORDER BY at DESC LIMIT -1 OFFSET 127)")
     db.execute("DELETE FROM failures WHERE at < ?", (now - 86400,))
@@ -296,7 +331,13 @@ def start(event, now, db, key):
     return out
 
 
-def handle(event, data_dir, now):
+def connect(data_dir):
+    os.makedirs(data_dir, exist_ok=True)
+    return sqlite3.connect(os.path.join(data_dir, "turns.sqlite3"), timeout=.35)
+
+
+def handle(event, data_dir, now, connection=None):
+    started = time.perf_counter()
     kind = event.get("hook_event_name")
     if kind not in ("UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop"):
         return
@@ -309,16 +350,29 @@ def handle(event, data_dir, now):
                 return context(kind, advice(mode, policy.plan(prompt, mode), "", False))
         return
     key = digest(session, turn, event.get("agent_id"))
-    os.makedirs(data_dir, exist_ok=True)
-    with closing(sqlite3.connect(os.path.join(data_dir, "turns.sqlite3"), timeout=.35)) as db:
-        db.execute("BEGIN IMMEDIATE")
+    with (nullcontext(connection) if connection is not None else closing(connect(data_dir))) as db, db:
         if kind == "UserPromptSubmit":
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("CREATE TABLE IF NOT EXISTS missing (project TEXT, tool TEXT, at REAL, PRIMARY KEY(project,tool))")
             db.execute("CREATE TABLE IF NOT EXISTS turns (id TEXT PRIMARY KEY, at REAL, body TEXT)")
             db.execute("CREATE TABLE IF NOT EXISTS projects (id TEXT PRIMARY KEY, version TEXT, hints TEXT)")
             db.execute("CREATE TABLE IF NOT EXISTS failures (id TEXT PRIMARY KEY, at REAL, version TEXT, signature TEXT)")
             out = start(event, now, db, key)
             db.commit()
             return out
+        # A pre-hook for a non-read usually needs no mutation. Never take the
+        # write lock for this case, re-read under lock before any mutation.
+        if kind == "PreToolUse":
+            try:
+                row = db.execute("SELECT body FROM turns WHERE id=?", (key,)).fetchone()
+            except sqlite3.OperationalError:
+                return
+            if not row:
+                return
+            snapshot = json.loads(row[0])
+            if "first" in snapshot and not snapshot.get("series") and not snapshot.get("cache"):
+                return
+        db.execute("BEGIN IMMEDIATE")
         try:
             row = db.execute("SELECT body FROM turns WHERE id=?", (key,)).fetchone()
         except sqlite3.OperationalError:
@@ -331,13 +385,24 @@ def handle(event, data_dir, now):
         # MCP events must refer to the active project. Do not take paths from hook arguments.
         if event.get("_worker") and state["project"] != digest(os.path.normcase(event.get("cwd") or "")):
             return
+        first_pre = kind == "PreToolUse" and "first" not in state
         out = process(state, event, now)
+        check_key = state.pop("_check_key", None)
+        changed_tool = state.pop("_tool", None)
         memory = digest(state["project"], state["task"])
         if kind == "Stop":
             db.execute("DELETE FROM turns WHERE id=?", (key,))
         else:
             if kind == "PostToolUse" and state["mode"] != "观察":
-                if (state["verification"] == "检查通过" and not state["streak"]) or event.get("tool_name") == "apply_patch":
+                if changed_tool:
+                    name, unavailable = changed_tool
+                    scope = state.get("tool_scope", state["project"])
+                    if unavailable:
+                        db.execute("INSERT OR REPLACE INTO missing VALUES(?,?,?)", (scope, name, now))
+                        db.execute("DELETE FROM missing WHERE rowid IN (SELECT rowid FROM missing ORDER BY at DESC LIMIT -1 OFFSET 128)")
+                    else:
+                        db.execute("DELETE FROM missing WHERE project=? AND tool=?", (scope, name))
+                if (state["verification"] == "检查通过" and state.get("verified")) or event.get("tool_name") == "apply_patch":
                     db.execute("DELETE FROM failures WHERE id=?", (memory,))
                     state["past"] = None
                 elif state["streak"] and state["last_error"] and state["stalled"] == 1:
@@ -346,8 +411,10 @@ def handle(event, data_dir, now):
                         revision = project.inspect(cwd)[1]
                         if revision:
                             db.execute("INSERT OR REPLACE INTO failures VALUES(?,?,?,?)",
-                                       (memory, now, revision, state["last_error"]))
+                                       (memory, now, revision, (check_key + ":" if check_key in state.get("pending", {}) else "") + state["last_error"]))
                             db.execute("DELETE FROM failures WHERE id IN (SELECT id FROM failures ORDER BY at DESC LIMIT -1 OFFSET 128)")
+            if kind == "PostToolUse" or first_pre:
+                state["hook_ms"] = state.get("hook_ms", 0) + (time.perf_counter() - started) * 1000
             body = json.dumps(state)
             if body != row[0]:
                 db.execute("UPDATE turns SET at=?,body=? WHERE id=?", (now, body, key))

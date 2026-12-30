@@ -67,3 +67,23 @@ def counts(scan):
         else:
             count = int(m[9] or m[10])
     return count, ran
+
+
+CACHED = re.compile(r"(?im)^\s*(?:> Task\s+)?(?:[\w.:-]*:)?(?:test\w*|integrationTest)\s+(?:UP-TO-DATE|FROM-CACHE)\b")
+PY_SUMMARY = re.compile(r"(?im)^Ran (\d+) tests?\b[^\n]*\n\s*OK(?: \(skipped=(\d+)[^)]*\))?")
+PASSED = re.compile(r"(?i)\b[1-9]\d* passed\b|\[\s*PASSED\s*\]\s*[1-9]\d* tests?\b|OK \([1-9]\d* tests?\)")
+
+
+def execution(scan, ran):
+    """Separate command success from evidence that a test actually ran."""
+    summary = PY_SUMMARY.search(scan)
+    if summary:
+        return "ran" if int(summary[1]) > int(summary[2] or 0) else "empty"
+    if ran or PASSED.search(scan):
+        return "ran"
+    if CACHED.search(scan):
+        return "cached"
+    if (EMPTY.search(scan) or re.search(r"(?i)tests run:\s*\d+,\s*failures:|\b\d+ skipped\b|"
+                                       r"\b\d+ deselected\b|\b\d+ pending\b", scan)):
+        return "empty"
+    return "unknown"

@@ -1,18 +1,34 @@
-# 止雷提速 · Stop Thunder Thinking 2.1
+# 止雷提速 · Stop Thunder Thinking 2.2
 
 用于 Windows 本地 Codex 的第三方模型工作流插件。它按任务难度调整探索预算，识别重复读取和相同失败，帮助模型更早做有意义的验证。
 
 ## 快速开始
 
-1. [下载源码 ZIP](https://github.com/weleove/stop-thunder-thinking/archive/refs/heads/main.zip) 并完整解压。需要 Python 3.9+ 和支持本地插件、Hooks 的 Codex。
-2. 打开 `plugins/stop-thunder-thinking`，双击 `Install.cmd`。若命令本身很短、启动开销明显，可选 `Install-Lite.cmd`，省去每条命令前的同步检查。
+1. [下载源码 ZIP](https://github.com/weleove/stop-thunder-thinking/archive/refs/heads/master.zip) 并完整解压。需要 Python 3.9+ 和支持本地插件、Hooks 的 Codex。
+2. 打开 `plugins/stop-thunder-thinking`，双击 `Install-Auto.cmd` 实测常驻服务，连接失败自动安装轻量版。需要完整的命令前去重时选 `Install.cmd`。
 3. 完全退出并重启 Codex，在设置中审阅并信任止雷提速的 Hooks，新建本地会话。
 
 > [快修][统计] 修复登录测试失败，从首个报错开始，先验证原失败用例，再检查相关回归。
 
 [完整使用说明](plugins/stop-thunder-thinking/README.md) · [验证结果与复测方法](BENCHMARKS.md)
 
-## v2.1 按工程选择验证范围
+## v2.2 从错误定位到复测
+
+在项目根目录把 `$tool` 指向解压出的 `thunder.py`。以下命令只给出建议，不执行项目构建。
+
+```powershell
+$tool = "D:\tools\stop-thunder-thinking\thunder.py"
+python -I -S -B -X utf8 $tool diagnose build.log
+python -I -S -B -X utf8 $tool impact src/sum.cpp include/sum.hpp --build-dir out
+python -I -S -B -X utf8 $tool context src/sum.cpp 42 --delta
+```
+
+- `diagnose` 从日志定位项目内源码，合并报错节选、定义、影响范围和测试建议。重复查看同一段代码可用 `context --delta`。
+- `impact` 支持批量分析、依赖缓存和跨模块回归建议。C++ 可复用已有 CMake File API 回复、编译数据库和依赖文件。
+- 默认模式按失败数和重复探索调整提醒时机。已知缺少的工具有短期提醒。全跳过、命中 Gradle 缓存和仍需复测的失败单独显示。
+- `[统计]` 增加阶段、首次线索和补丁、首次检查与实测通过时间、重复查询比例、待复测数和部分钩子处理耗时。真实验收和 Token 差异由配对实验统计。
+
+## 按工程选择验证范围
 
 在 Java、Kotlin 和 C/C++ 项目中，提交编程任务时会收到适用于当前构建工具和测试框架的建议。可直接提问「修复这个编译错误，先找出受影响的模块或目标，再跑相关测试」。原有快修、深查和统计标签仍可使用。
 
@@ -42,12 +58,12 @@
 
 ```powershell
 python -B -m unittest discover -s tests -v
-python -B benchmark.py
+python -B benchmark.py --impact
 python -m pip install -r requirements-dev.txt
 python -B benchmark.py --tokens
 python -B build.py
 ```
 
-构建脚本检查两份插件清单、图标、钩子、技能元数据和压缩包内容。产物位于 `dist/stop-thunder-thinking-2.1.0.zip`。修改 `plugins/stop-thunder-thinking` 中的源码，重新打包后再安装，不直接编辑 Codex 缓存。
+构建脚本检查两份插件清单、图标、钩子、技能元数据和压缩包内容。产物位于 `dist/stop-thunder-thinking-2.2.0.zip`。修改 `plugins/stop-thunder-thinking` 中的源码，重新打包后再安装，不直接编辑 Codex 缓存。
 
 安装器通过本机 Codex 注册独立的本地市场。插件不要求提供 API 密钥，不会自动更改当前模型或绕过审批。使用 `thunder.py run` 会调用用户原有的 Codex 配置，可能产生供应商费用。
