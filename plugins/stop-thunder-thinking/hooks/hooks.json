@@ -1,0 +1,56 @@
+{
+  "description": "止雷提速 · 本地分析重复读取、失败和耗时。不会执行用户命令或改变审批。",
+  "hooks": {
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -I -S -B \"${PLUGIN_ROOT}/hooks/guard.py\"",
+            "commandWindows": "python -I -S -B -c \"import os,runpy;runpy.run_path(os.path.join(os.environ['PLUGIN_ROOT'],'hooks','guard.py'),run_name='__main__')\"",
+            "timeout": 3
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "^Bash$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -I -S -B \"${PLUGIN_ROOT}/hooks/guard.py\"",
+            "commandWindows": "python -I -S -B -c \"import os,runpy;runpy.run_path(os.path.join(os.environ['PLUGIN_ROOT'],'hooks','guard.py'),run_name='__main__')\"",
+            "timeout": 3
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "^(Bash|apply_patch)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -I -S -B \"${PLUGIN_ROOT}/hooks/guard.py\"",
+            "commandWindows": "python -I -S -B -c \"import os,runpy;runpy.run_path(os.path.join(os.environ['PLUGIN_ROOT'],'hooks','guard.py'),run_name='__main__')\"",
+            "timeout": 3,
+            "async": true
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -I -S -B \"${PLUGIN_ROOT}/hooks/guard.py\"",
+            "commandWindows": "python -I -S -B -c \"import os,runpy;runpy.run_path(os.path.join(os.environ['PLUGIN_ROOT'],'hooks','guard.py'),run_name='__main__')\"",
+            "timeout": 3
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -1,0 +1,69 @@
+"""Conservative build/test classification for simple commands and bounded output samples."""
+import re
+
+ANSI = re.compile(r"\x1b\[[0-9;]*m")
+TOOL = re.compile(
+    r"^(?:\.[\\/])?(?:(?:mvnw?|gradlew?)(?:\.bat|\.cmd|\.exe)?\s+"
+    r"(?:\S+\s+)*(?:[\w.:-]+:)?(?:test|check|build|assemble|compile(?:Java|Kotlin)?|test-compile|package|verify|integrationTest|test\w*UnitTest)"
+    r"|cmake(?:\.exe)?\s+--build\s+\S+|(?:ctest|g?make|ninja|msbuild)(?:\.exe)?"
+    r"|(?:javac|gcc|g\+\+|clang(?:\+\+)?|cl|link)(?:\.exe)?\s+\S+"
+    r"|(?:\S+\.exe|\.[\\/]\S+|[\w.-]*tests?)\s+(?:\S+\s+)*--gtest_filter=\S+)(?=\s|$)", re.I)
+NOT_CHECK = re.compile(
+    r"(?:^|\s)(?:--?(?:version|help|dry-run)|-h|/\?|--show-only(?:=\S+)?|--gtest_list_tests|"
+    r"--what-if|--list-tests|--collect-only|/t:Clean)(?=\s|$)|\s+clean\s*$", re.I)
+SKIP_TESTS = re.compile(r"""(?:^|\s)['"]?(?:-D(?:skipTests|maven\.test\.skip)(?:=true)?|(?:-x|--exclude-task)\s+(?:[\w:-]+:)?test)['"]?(?=\s|$)""", re.I)
+
+
+def preview(cmd):
+    """Flags with different meanings across tools must stay scoped to the executable."""
+    if NOT_CHECK.search(cmd):
+        return True
+    tool = cmd.split(maxsplit=1)[0].lower().replace("\\", "/").split("/")[-1].split(".")[0]
+    if tool in ("mvn", "mvnw", "gradle", "gradlew"):
+        return bool(SKIP_TESTS.search(cmd))
+    if tool == "ctest":
+        return "-N" in cmd.split()
+    if tool in ("make", "gmake", "ninja"):
+        return "-n" in cmd.split() or (tool == "ninja" and "-t" in cmd.split())
+    return False
+
+
+DIAGNOSTIC = re.compile(
+    r"(?im)(?:\.(?:java|kt|kts|c|cc|cpp|cxx|h|hh|hpp|hxx)(?::(?:\d+(?::\d+)?:\s*(?:fatal )?(?:error|错误)|\[\d+,\d+\])"
+    r"|\(\d+(?:,\d+)?\)\s*:\s*(?:fatal )?(?:error|错误))"
+    r"|\b(?:fatal )?(?:error|错误)\s+(?:C|LNK|MSB)\d{4,5}\b|\bLNK(?:1|2)\d{3}\b|undefined reference to|"
+    r"unresolved external symbol|duplicate symbol|multiple definition of|ld(?:\.lld)?: (?:error:|cannot find)|"
+    r"^(?:[ \t]*(?:Caused by:|Exception in thread |CMake Error|ninja: (?:error:|build stopped:)|(?:g?make)(?:\[\d+\])?: \*\*\*)"
+    r"|[ \t]*(?:[\w.$]+(?:Error|Exception))(?::|$)|[ \t]*\[\s*FAILED\s*\]\s+\w+\.|.{1,240} > \S+.{0,200} FAILED\s*$)"
+    r"|(?:AssertionFailedError|ComparisonFailure|AssertionError):|<<< (?:FAILURE|ERROR)!|"
+    r"\b(?:BUILD FAILED|BUILD FAILURE)\b|\b[1-9]\d* tests? failed out of \d+|"
+    r"\bTests run:\s*\d+,\s*(?:Failures:\s*[1-9]|Failures:\s*0,\s*Errors:\s*[1-9])|"
+    r"(?:\*\*\*Failed|\*\*\*Exception))")
+# Summary patterns are separate because "0 tests failed" is CTest's normal success message.
+SUMMARY = re.compile(
+    r"Tests run:\s*(\d+),\s*Failures:\s*(\d+),\s*Errors:\s*(\d+)(?:,\s*Skipped:\s*(\d+))?"
+    r"|(\d+) tests? failed out of (\d+)|(\d+) tests? completed,\s*(\d+) failed"
+    r"|\[\s*FAILED\s*\]\s+(\d+) tests?\b|Failures:\s*(\d+)\b", re.I)
+SUCCESS = re.compile(r"(?im)^\s*(?:\[INFO\]\s+)?BUILD SUCCESS(?:FUL)?\b|^\s*\[\s*PASSED\s*\]\s*[1-9]\d* tests?\b"
+                     r"|^\s*OK \([1-9]\d* tests?\)|^100% tests passed,\s*0 tests failed out of [1-9]\d*\b")
+EMPTY = re.compile(r"(?i)no tests?\b|no matching tests|ran 0 tests|(?<!\d)0 tests? (?:collected|completed|from|ran|found)"
+                   r"|tests run:\s*0\b|failed out of 0\b|tests are skipped|:test (?:NO-SOURCE|SKIPPED)\b|"
+                   r"\[\s*PASSED\s*\]\s*0 tests?\b")
+
+
+def counts(scan):
+    """Return a comparable failure count and whether any real tests are evidenced."""
+    count, ran = None, False
+    for m in SUMMARY.finditer(scan):
+        if m[1]:
+            count = max(count or 0, int(m[2]) + int(m[3]))
+            ran |= int(m[1]) > int(m[4] or 0)
+        elif m[5]:
+            count = int(m[5])
+            ran |= int(m[6]) > 0
+        elif m[7]:
+            count = int(m[8])
+            ran |= int(m[7]) > 0
+        else:
+            count = int(m[9] or m[10])
+    return count, ran

@@ -1,0 +1,31 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "stop-thunder-thinking",
+  "version": "2.1.0",
+  "description": "识别项目构建与测试工具，按改动范围推荐验证步骤，减少重复探索，提取源码和日志中的关键线索。",
+  "keywords": [
+    "codex",
+    "效率",
+    "调试",
+    "重复命令",
+    "hooks"
+  ],
+  "extensions": {
+    "com.openai": {
+      "hooks": "./hooks/hooks.json",
+      "interface": {
+        "displayName": "止雷提速",
+        "shortDescription": "减少重复命令，尽早验证修复",
+        "longDescription": "识别 Java 和 C/C++ 项目的模块、头文件、构建目标和相关测试。按任务难度调整探索范围，识别重复操作，跟踪验证结果。",
+        "category": "Developer Tools",
+        "logo": "./assets/bolt.svg",
+        "composerIcon": "./assets/bolt.svg",
+        "defaultPrompt": [
+          "定位并修复这个问题，跑一个能验证修复的最小测试。",
+          "找出上次失败的关键原因，换一种方法验证。",
+          "只分析这段代码的性能瓶颈，给出证据，不修改文件。"
+        ]
+      }
+    }
+  }
+}

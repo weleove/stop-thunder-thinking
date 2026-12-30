@@ -1,0 +1,53 @@
+# 止雷提速 · Stop Thunder Thinking 2.1
+
+用于 Windows 本地 Codex 的第三方模型工作流插件。它按任务难度调整探索预算，识别重复读取和相同失败，帮助模型更早做有意义的验证。
+
+## 快速开始
+
+1. [下载源码 ZIP](https://github.com/weleove/stop-thunder-thinking/archive/refs/heads/main.zip) 并完整解压。需要 Python 3.9+ 和支持本地插件、Hooks 的 Codex。
+2. 打开 `plugins/stop-thunder-thinking`，双击 `Install.cmd`。若命令本身很短、启动开销明显，可选 `Install-Lite.cmd`，省去每条命令前的同步检查。
+3. 完全退出并重启 Codex，在设置中审阅并信任止雷提速的 Hooks，新建本地会话。
+
+> [快修][统计] 修复登录测试失败，从首个报错开始，先验证原失败用例，再检查相关回归。
+
+[完整使用说明](plugins/stop-thunder-thinking/README.md) · [验证结果与复测方法](BENCHMARKS.md)
+
+## v2.1 按工程选择验证范围
+
+在 Java、Kotlin 和 C/C++ 项目中，提交编程任务时会收到适用于当前构建工具和测试框架的建议。可直接提问「修复这个编译错误，先找出受影响的模块或目标，再跑相关测试」。原有快修、深查和统计标签仍可使用。
+
+| 项目 | 可识别的工具 | 按文件分析的内容 |
+| --- | --- | --- |
+| Java / Kotlin | Maven、Gradle、JUnit、TestNG | 包、导入、模块依赖、引用方、候选测试类 |
+| C / C++ | CMake、Make、Ninja、MSBuild、CTest、GoogleTest | 头文件引用链、构建目标、链接关系和测试筛选条件 |
+
+在目标项目根目录可用 `thunder.py profile` 查看识别结果，用 `thunder.py impact 相对文件路径` 查看影响范围和候选命令。分析只读本地文件，不执行构建脚本。静态匹配可能遗漏生成代码、动态配置或框架隐式依赖。修改公共接口后仍需验证调用方。
+
+## 原有能力
+
+| 功能 | 行为和边界 |
+| --- | --- |
+| 任务分级 | 微调、修复、开发和复杂任务使用不同检查时机，支持手动快修与深查。 |
+| 循环检测 | 识别等价读取、双文件或三文件循环，以及反复搜索同一目标。不会拦截测试和写入。 |
+| 上下文节选 | 按需提取报错行、相关声明、同文件调用点与日志首错。保留行号和原始数据。 |
+| 项目索引 | 自动识别入口候选、目录与脚本名。按需建立符号索引，变化文件才重新解析。 |
+| 失败记忆 | 关联项目、任务、代码版本及错误摘要，重复失败时建议换验证方法，过期或版本变化时不复用。 |
+| 推理档位 | 桌面端给出策略建议。可选启动器在发请求前根据明确支持的档位选择 `--effort`。 |
+| 运行开销 | 轻量版取消命令前同步等待。另提供实验性本地 MCP 进程。 |
+| 进度判断 | 跟踪失败数变化、补丁后是否复查和最近一次检查状态。用户验收与回归结果独立评估。 |
+
+## 开发与验证
+
+运行时和单元测试仅依赖标准库。以下命令在仓库根目录运行。
+
+```powershell
+python -B -m unittest discover -s tests -v
+python -B benchmark.py
+python -m pip install -r requirements-dev.txt
+python -B benchmark.py --tokens
+python -B build.py
+```
+
+构建脚本检查两份插件清单、图标、钩子、技能元数据和压缩包内容。产物位于 `dist/stop-thunder-thinking-2.1.0.zip`。修改 `plugins/stop-thunder-thinking` 中的源码，重新打包后再安装，不直接编辑 Codex 缓存。
+
+安装器通过本机 Codex 注册独立的本地市场。插件不要求提供 API 密钥，不会自动更改当前模型或绕过审批。使用 `thunder.py run` 会调用用户原有的 Codex 配置，可能产生供应商费用。
