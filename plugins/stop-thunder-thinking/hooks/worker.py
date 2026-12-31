@@ -14,6 +14,7 @@ TOOL = {
     "inputSchema": {"type": "object", "properties": {
         "hook_event_name": {"enum": ["PreToolUse", "PostToolUse"]},
         "session_id": {"type": "string"}, "turn_id": {"type": "string"},
+        "agent_id": {"type": ["string", "null"]}, "tool_use_id": {"type": ["string", "null"]},
         "cwd": {"type": "string"}, "tool_name": {"enum": ["Bash", "apply_patch"]},
         "tool_input": {"type": "object"}, "tool_response": {}},
         "required": ["hook_event_name", "session_id", "turn_id", "cwd", "tool_name", "tool_input"]}}
@@ -24,7 +25,7 @@ def dispatch(request, folder, connection=None):
     if name == "initialize":
         version = params.get("protocolVersion", "2025-06-18")
         return {"protocolVersion": version, "capabilities": {"tools": {}},
-                "serverInfo": {"name": "stop-thunder-local", "version": "2.2.0"}}
+                "serverInfo": {"name": "stop-thunder-local", "version": "2.4.0"}}
     if name == "ping":
         return {}
     if name == "tools/list":
@@ -35,9 +36,21 @@ def dispatch(request, folder, connection=None):
     if args.get("hook_event_name") not in ("PreToolUse", "PostToolUse") or args.get("tool_name") not in ("Bash", "apply_patch"):
         raise ValueError
     ev = {k: args[k] for k in TOOL["inputSchema"]["properties"] if k in args}
-    ev["tool_input"] = {"command": args["tool_input"].get("command", "")}
+    tool_input = args.get("tool_input") or {}
+    if not isinstance(tool_input, dict):
+        raise ValueError
+    ev["tool_input"] = {name: tool_input[name] for name in ("command", "workdir", "cwd")
+                        if isinstance(tool_input.get(name), str)}
+    if not ev.get("agent_id"):
+        ev.pop("agent_id", None)
     ev["_worker"] = True
-    result = guard.handle(ev, folder, time.time(), connection) or {}
+    # When the host has no stable call id, only the async companion may
+    # account for Post. A content hash cannot distinguish legitimate repeats.
+    if (guard.lifecycle.RUNTIME.get("engine") == "mcp" and ev["hook_event_name"] == "PostToolUse"
+            and not ev.get("tool_use_id")):
+        result = {}
+    else:
+        result = guard.handle(ev, folder, time.time(), connection) or {}
     return {"content": [{"type": "text", "text": json.dumps(result, ensure_ascii=False)}], "structuredContent": result}
 
 

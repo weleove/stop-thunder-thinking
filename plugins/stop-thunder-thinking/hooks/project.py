@@ -31,6 +31,11 @@ def local(root):
                 not root.startswith(("\\\\", "//")) and os.path.isdir(root))
 
 
+def excluded(part):
+    return (not part or part.startswith(".") or part.endswith((" ", ".")) or ":" in part
+            or part.lower() in SKIP or re.search(r"(?i)^(?:secrets?|credentials?|id_rsa|private[-_]key)(?:\.|$)", part))
+
+
 def safe(root, name, directory=False):
     """Only regular relative files in the workspace. Reject Windows reparse points too."""
     if not root or not name or not isinstance(name, str) or not os.path.isabs(root) or root.startswith(("//", "\\\\")):
@@ -40,8 +45,7 @@ def safe(root, name, directory=False):
     for part in parts:
         if part == ".":
             continue
-        if (not part or part.startswith(".") or part.endswith((" ", ".")) or ":" in part
-                or part.lower() in SKIP or re.search(r"(?i)^(?:secrets?|credentials?|id_rsa|private[-_]key)(?:\.|$)", part)):
+        if excluded(part):
             return
         path = os.path.join(path, part)
         try:
@@ -75,7 +79,7 @@ def inspect(root, limit=400, seconds=.045, focus=()):
                     visited += 1
                     if visited > limit or time.monotonic() >= deadline:
                         return paths, None, False
-                    if item.name.startswith(".") or item.name.lower() in SKIP:
+                    if excluded(item.name):
                         continue
                     name = prefix + item.name
                     info = item.stat(follow_symlinks=False)
@@ -223,24 +227,35 @@ def declarations(lines, path):
             yield number, found[1].split("::")[-1]
 
 
-def index(root, db, term=None):
+def index(root, db, term=None, snapshot=None):
     """On demand only. The index stores digests and line numbers, never names or code."""
     db.execute("CREATE TABLE IF NOT EXISTS symbols (project TEXT, file TEXT, stamp TEXT, refs TEXT, PRIMARY KEY(project,file))")
     project = digest(os.path.normcase(os.path.abspath(root)))
-    files, _, complete = inspect(root, limit=6000, seconds=2)
+    files, _, complete = snapshot if snapshot is not None else inspect(root, limit=6000, seconds=2)
     current, matches = set(), []
     terms = term if isinstance(term, list) else ([term] if term else [])
     wanted = {digest(t): t for t in terms[:6]}
     found = {}
     refreshed = reused = skipped = size = 0
+    # inspect has walked every component without following links. Cached rows only
+    # contain hashes. read_source still validates every component before opening.
+    saved = {key: (stamp, refs) for key, stamp, refs in db.execute(
+        "SELECT file,stamp,refs FROM symbols WHERE project=?", (project,))}
+    updates = []
     for path, meta in files:
-        if not SOURCE.search(path) or not safe(root, path):
+        if not SOURCE.search(path):
             continue
         key, version = digest(path), digest("2.2", meta)
         current.add(key)
-        row = db.execute("SELECT stamp,refs FROM symbols WHERE project=? AND file=?", (project, key)).fetchone()
+        row = saved.get(key)
         if row and row[0] == version:
-            refs, truncated = json.loads(row[1])
+            try:
+                refs, truncated = json.loads(row[1])
+                if not isinstance(refs, dict) or not isinstance(truncated, bool):
+                    raise ValueError
+            except (ValueError, TypeError):
+                row = None
+        if row and row[0] == version:
             skipped += int(truncated)
             reused += 1
         else:
@@ -260,7 +275,7 @@ def index(root, db, term=None):
                     skipped += 1
                     truncated = True
                     break
-            db.execute("INSERT OR REPLACE INTO symbols VALUES(?,?,?,?)", (project, key, version, json.dumps([refs, truncated])))
+            updates.append((project, key, version, json.dumps([refs, truncated])))
             refreshed += 1
         for symbol in wanted:
             if symbol not in refs:
@@ -270,8 +285,10 @@ def index(root, db, term=None):
                 found.setdefault(wanted[symbol], []).append([path, refs[symbol]])
             else:
                 skipped += 1
+    if updates:
+        db.executemany("INSERT OR REPLACE INTO symbols VALUES(?,?,?,?)", updates)
     if complete:
-        obsolete = [r[0] for r in db.execute("SELECT file FROM symbols WHERE project=?", (project,)) if r[0] not in current]
+        obsolete = saved.keys() - current
         db.executemany("DELETE FROM symbols WHERE project=? AND file=?", [(project, k) for k in obsolete])
     db.commit()
     return {"changed": refreshed, "reused": reused, "partial": not complete or bool(skipped), "skipped": skipped,

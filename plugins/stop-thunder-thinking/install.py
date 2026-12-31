@@ -13,11 +13,13 @@ NAME = "stop-thunder-thinking"
 MARKET = "stop-thunder-local"
 SELECTOR = NAME + "@" + MARKET
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import runtime_probe
 FILES = ("plugin.json", ".codex-plugin/plugin.json", "assets/bolt.svg",
          "hooks/hooks.json", "hooks/guard.py", "hooks/policy.py", "hooks/project.py",
          "hooks/toolchains.py", "hooks/impact.py", "hooks/diagnostics.py",
-         "hooks/dependency.py", "hooks/buildinfo.py",
-         "hooks/worker.py", "thunder.py", "install.py", "skills/fast-fix/SKILL.md")
+         "hooks/dependency.py", "hooks/buildinfo.py", "hooks/lifecycle.py",
+         "hooks/worker.py", "runtime_probe.py", "thunder.py", "install.py", "skills/fast-fix/SKILL.md")
 
 
 def find_codex():
@@ -52,13 +54,16 @@ def configure_engine(target, engine):
         manifest.write_text(json.dumps(definition, indent=2, ensure_ascii=False), encoding="utf8")
         return
     for kind in ("PreToolUse", "PostToolUse"):
-        fields = ["session_id", "turn_id", "cwd", "tool_name", "tool_input"]
+        fields = ["session_id", "turn_id", "cwd", "tool_name", "tool_input", "tool_use_id", "agent_id"]
         if kind == "PostToolUse":
             fields.append("tool_response")
         args = {name: "$" + "{" + name + "}" for name in fields}
         args["hook_event_name"] = kind
-        definition["hooks"][kind][0]["hooks"] = [
-            dict(type="mcp_tool", server="stop-thunder-local", tool="on_event", input=args, timeout=3)]
+        handlers = definition["hooks"][kind][0]["hooks"]
+        mcp = dict(type="mcp_tool", server=MARKET, tool="on_event", input=args, timeout=1)
+        # A missing server skips MCP callbacks. The asynchronous handler accounts
+        # for undelivered posts. A tool_use_id makes the two paths idempotent.
+        handlers[:] = [mcp] + (handlers if kind == "PostToolUse" else [])
     manifest.write_text(json.dumps(definition, indent=2, ensure_ascii=False), encoding="utf8")
     server = dict(type="stdio", command="python.exe" if os.name == "nt" else "python3",
                   args=["-I", "-S", "-B", "-X", "utf8", "${PLUGIN_ROOT}/hooks/worker.py"])
@@ -71,7 +76,7 @@ def configure_engine(target, engine):
     compat.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf8")
 
 
-def stage(root, engine="command"):
+def stage(root, engine="command", metrics=None):
     manifest = root / ".agents/plugins/marketplace.json"
     marker = root / ".stop-thunder-source"
     if root.exists() and (not marker.is_file() or marker.read_text(encoding="utf-8") != MARKET):
@@ -88,11 +93,13 @@ def stage(root, engine="command"):
         shutil.copyfile(HERE / relative, target)
     manifest.parent.mkdir(parents=True, exist_ok=True)
     configure_engine(source, engine)
+    runtime = {"engine": engine, "latency": metrics or {}}
+    (source / "hooks/runtime.json").write_text(json.dumps(runtime), encoding="utf8")
     table = catalog(engine)
     manifest.write_text(json.dumps(table, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
-def connected(exe, env, folder):
+def connected(exe, env, folder, details=None):
     """Ask an isolated Codex host to list actual tools, without starting a turn."""
     packets = [
         dict(id=1, method="initialize", params={"clientInfo": {"name": "thunder_probe", "version": "1"}}),
@@ -103,16 +110,27 @@ def connected(exe, env, folder):
                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                             text=True, encoding="utf8", errors="replace")
     ready = threading.Event()
+    if details is None:
+        details = {}
+    details["status"] = "timeout"
 
     def receive():
         for line in proc.stdout:
             try:
                 message = json.loads(line)
                 if message.get("id") == 2:
+                    details["status"] = "not_found"
                     for server in message.get("result", {}).get("data", []):
-                        if (server.get("name") == MARKET and not server.get("toolsError")
-                                and "on_event" in server.get("tools", {})):
+                        if server.get("name") != MARKET:
+                            continue
+                        error = str(server.get("toolsError") or "").lower()
+                        if not error and "on_event" in server.get("tools", {}):
+                            details["status"] = "connected"
                             ready.set()
+                        elif "os error 5" in error or "access denied" in error or "拒绝访问" in error:
+                            details["status"] = "access_denied"
+                        else:
+                            details["status"] = "unavailable"
                     break
             except (ValueError, TypeError, AttributeError):
                 continue
@@ -136,7 +154,7 @@ def connected(exe, env, folder):
         proc.stdout.close()
 
 
-def auto_engine(exe, home):
+def auto_engine(exe, home, metrics=None, details=None):
     """Probe with only this plugin installed. Do not start other configured servers."""
     try:
         home.mkdir(parents=True, exist_ok=True)
@@ -144,10 +162,11 @@ def auto_engine(exe, home):
             root = Path(tmp) / "source"
             stage(root, "mcp")
             env = dict(os.environ, CODEX_HOME=tmp)
-            for args in (["marketplace", "add", str(root)], ["add", SELECTOR]):
+            # A '#' in a Windows temp path is parsed as a git ref by some hosts.
+            for args in (["marketplace", "add", "./source"], ["add", SELECTOR]):
                 subprocess.run([exe, "plugin", *args], env=env, cwd=tmp, check=True, timeout=25,
                                stdin=subprocess.DEVNULL, capture_output=True)
-            if connected(exe, env, tmp):
+            if connected(exe, env, tmp, details) and (metrics is None or runtime_probe.fast_enough(metrics)):
                 return "mcp"
     except (OSError, RuntimeError, subprocess.SubprocessError):
         pass
@@ -163,6 +182,8 @@ def main():
     args = parser.parse_args()
     exe = args.codex or find_codex()
     home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex").resolve()
+    if not args.remove:
+        home.mkdir(parents=True, exist_ok=True)
     root = home / (NAME + "-source")
     print("使用 Codex", exe, "\n本地插件源", root, flush=True)
 
@@ -183,15 +204,18 @@ def main():
         return
     if sys.version_info < (3, 9):
         raise RuntimeError("请使用 Python 3.9 或更高版本。")
+    metrics = runtime_probe.measurements()
     if args.engine == "auto":
-        args.engine = auto_engine(exe, home)
-        print("隔离检测已连接常驻服务。" if args.engine == "mcp" else "未确认常驻工具可用，自动切换为轻量模式。")
-    stage(root, args.engine)
-    run("marketplace", "add", str(root))
+        details = {}
+        args.engine = auto_engine(exe, home, metrics, details)
+        print("常驻检测", details.get("status", "unavailable"), "本地延迟", metrics, "选用", args.engine)
+    stage(root, args.engine, metrics)
+    subprocess.run([exe, "plugin", "marketplace", "add", "./" + root.name],
+                   cwd=home, check=True, timeout=60)
     run("add", SELECTOR)
     print("安装完成。重启 Codex，在设置 → Hooks 中审阅止雷提速的钩子，再开新对话。")
     if args.engine == "mcp":
-        print("请确认 stop-thunder-local 服务可连接。若连接失败，请重新运行默认安装器恢复命令模式。")
+        print("常驻服务不可用时，异步钩子会接管命令后分析。可运行 thunder.py doctor 查看状态。")
     print("可试用 [快修][统计] 定位一个失败用例并验证修复。")
 
 

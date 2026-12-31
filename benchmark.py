@@ -189,7 +189,16 @@ def impact_replay(folder):
         (src / "Item2.java").write_text("package example;\nclass Item2 { Item1 value; }", encoding="utf8")
         changed, counts = measure(db)
         assert counts == {"changed": 1, "reused": 299}
-    return dict(files=300, initial_ms=round(first, 2), uncached=summary(plain), cached=summary(cached),
+        log = file + ":3: error: synthetic failure"
+        expected = thunder.diagnose(str(root), log, db)
+        assert expected["file"] == file and expected["commands"] == [["mvn", "-pl", "core", "test"]]
+        queries = []
+        for _ in range(5):
+            start = time.perf_counter()
+            result = thunder.diagnose(str(root), log, db)
+            queries.append(1000*(time.perf_counter()-start))
+            assert result == expected
+    return dict(files=300, diagnose_cached=summary(queries), initial_ms=round(first, 2), uncached=summary(plain), cached=summary(cached),
                 median_reduction_pct=reductions(statistics.median(plain), statistics.median(cached)),
                 one_change_ms=round(changed, 2), **counts)
 

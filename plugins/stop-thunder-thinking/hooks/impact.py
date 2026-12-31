@@ -1,5 +1,6 @@
 """On-demand, bounded dependency analysis. Results are data, never shell input to this plugin."""
 from collections import defaultdict, deque
+import os
 import posixpath as pp
 import re
 
@@ -78,14 +79,22 @@ def java(root, paths, docs, report, configs, reverse):
         report["partial"] = True
     for mod in [module] + sorted(clients)[:40]:
         selected = sorted(tests[mod])
-        if len(selected) > 8:
+        if len(selected) > 20:
             report["partial"] = True
-        command = java_command(root, mod, configs, graph.get(mod), selected, report)
-        if command:
-            # Keep broad regression suggestions distinct from targeted test runs.
+            report.setdefault("unlisted_tests", {})[mod or "."] = len(selected) - 20
+        # Keep each selector short, and keep the limit explicit for pathological trees.
+        batches = [selected[i:i+8] for i in range(0, min(160, len(selected)), 8)] or [[]]
+        if len(selected) > 160:
+            report["notes"].append(f"模块 {mod or '.'} 尚有 {len(selected)-160} 个测试类未列入命令。")
+        for batch in batches:
+            command = java_command(root, mod, configs, graph.get(mod), batch, report)
+            if not command:
+                break
             group = "commands" if mod == module or selected else "regression_commands"
             if command not in report[group]:
                 report[group].append(command)
+            if "-am" in command:
+                break
 
 
 def java_command(root, module, configs, requires, tests, report):
@@ -119,6 +128,7 @@ def native(paths, docs, report, build_dir, reverse):
     by_name, linked = defaultdict(set), defaultdict(set)
     targets, cases, discovery = defaultdict(set), {}, set()
     origins = defaultdict(set)
+    rules = defaultdict(lambda: (defaultdict(set), defaultdict(set)))
     for p in docs:
         by_name[pp.basename(p)].add(p)
 
@@ -159,16 +169,24 @@ def native(paths, docs, report, build_dir, reverse):
                 targets[p].update(resolve(p, item))
         elif pp.basename(p).lower() in ("makefile", "gnumakefile", "build.ninja"):
             tool = "Ninja" if p.lower().endswith("build.ninja") else "Make"
+            # Make/Ninja names are local to their build file and may collide with CMake.
+            sources_for, links_for = rules[(tool, pp.dirname(p))]
             for target, inputs in re.findall(r"(?m)^(?:build\s+)?([\w.+/-]+):[ \t]*([^\n]*)", text):
                 if not pp.dirname(p):
                     origins[tool].add(target)
                 for item in inputs.split():
-                    targets[target].update(resolve(p, item))
-                    linked[item].add(target)
+                    sources_for[target].update(resolve(p, item))
+                    links_for[item].add(target)
     buildinfo.augment(docs, build_dir, targets, linked, origins, reverse, report)
     affected = reachable(paths, reverse)
     direct = {name for name, sources in targets.items() if affected & sources}
     impacted = reachable(direct, linked)
+    candidates = {}
+    for (tool, folder), (sources_for, _) in rules.items():
+        if folder:
+            continue
+        candidates[tool] = {name: affected & sources for name, sources in sources_for.items()
+                            if affected & sources}
     test_targets = (set(cases.values()) | discovery) & impacted
     tests = {name for name, target in cases.items() if target in impacted and re.fullmatch(NAME, name)}
     # Only suggest test names present in impacted sources or linked test targets.
@@ -199,16 +217,23 @@ def native(paths, docs, report, build_dir, reverse):
             commands.append(["ctest", "--test-dir", build_dir, "-R", pattern, "--output-on-failure", "--no-tests=error"])
     elif usable & origins["MSBuild"]:
         commands.extend(["msbuild", t, "/t:Build"] for t in sorted(usable & origins["MSBuild"])[:12])
-    else:
-        for tool in ("Ninja", "Make"):
-            if usable & origins[tool]:
-                commands.append([tool.lower(), *sorted(usable & origins[tool])[:12]])
-                break
+    covered = {p for t in active if t in usable for p in targets[t]}
+    for tool in ("Ninja", "Make"):
+        available = candidates.get(tool, {})
+        hits = {t for t, sources in available.items() if sources - covered and MODULE.fullmatch(t)
+                and t.lower() not in {"clean", "install", "uninstall", "rebuild", "distclean"}}
+        if hits:
+            commands.append([tool.lower(), *sorted(hits)[:12]])
+            covered.update(p for t in hits for p in available[t])
+            extra = reachable(hits, rules[tool, ""][1]) - hits
+            report["targets"] = sorted(set(report["targets"]) | hits)[:40]
+            report["linked_targets"] = sorted(set(report["linked_targets"]) | extra)[:40]
+            report["partial"] |= len(hits) > 12 or len(extra) > 40
     if filters:
         report["notes"].append("核对测试二进制后使用 --gtest_filter。参数化用例先列出实际名称。")
 
 
-def analyze(root, file=None, build_dir="build", db=None):
+def analyze(root, file=None, build_dir="build", db=None, snapshot=None):
     if not file:
         paths, _, complete = project.inspect(root, limit=6000, seconds=2)
         return dict(project.profile(root, paths), partial=not complete)
@@ -221,8 +246,13 @@ def analyze(root, file=None, build_dir="build", db=None):
         if not hit or not item.lower().endswith((".java", ".kt") + toolchains.NATIVE):
             raise ValueError("请选择项目内普通 Java、Kotlin 或 C/C++ 源文件或头文件")
         focus[pp.normpath(item.replace("\\", "/"))] = project.stamp(hit[1])
-    paths, _, complete = project.inspect(root, limit=6000, seconds=2, focus=focus)
+    if snapshot is None:
+        snapshot = project.inspect(root, limit=6000, seconds=2, focus=focus)
+    paths, _, complete = snapshot
     entries = dict(paths)
+    if os.name == "nt":
+        canonical = {os.path.normcase(name): name for name in entries}
+        focus = {canonical.get(os.path.normcase(name), name): stamp for name, stamp in focus.items()}
     if not complete:
         # Pinned files and their module manifests survive an unrelated scan limit.
         for path in focus:

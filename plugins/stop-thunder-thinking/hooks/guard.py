@@ -13,9 +13,10 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import project
 import policy
 import diagnostics
+import lifecycle
 from project import digest
 
-TAG = re.compile(r"^\s*(?:\[(快修|深查|观察|关闭提速|统计)\]|【(快修|深查|观察|关闭提速|统计)】)")
+TAG = re.compile(r"^\s*(?:\[(快修|深查|观察|关闭提速|统计|默认)\]|【(快修|深查|观察|关闭提速|统计|默认)】)")
 ALTERNATIVES = {"rg": "Select-String" if os.name == "nt" else "grep",
                 "mvn": "项目的 mvnw", "gradle": "项目的 gradlew", "pytest": "python -m pytest",
                 "python3": "python", "grep": "Select-String" if os.name == "nt" else "git grep"}
@@ -35,12 +36,19 @@ FAILED = re.compile(r"(?:commandnotfoundexception|command not found|not recogniz
                     r"(?m:^(?:fatal:|npm (?:err!|error) |error(?:\[[\w-]+\])?: |failed\s+\S+::|\s*[1-9]\d* failed\b)))", re.I)
 
 
+def is_coding(prompt):
+    if re.search(r"周报|会议纪要|出游|旅行计划|求职信|食谱|健身计划|宣传稿", prompt) and not re.search(
+            r"代码|脚本|编译|接口|函数|前端|后端|单元测试|调试|修复|报错", prompt):
+        return False
+    return bool(CODE.search(prompt)) or policy.classify(prompt) != "开发"
+
+
 def options(prompt):
     mode, stats, explicit = "默认", False, False
     while True:
         tag = TAG.match(prompt)
         if not tag:
-            return mode, stats, explicit or bool(CODE.search(prompt))
+            return mode, stats, explicit or is_coding(prompt)
         token = tag.group(1) or tag.group(2)
         prompt = prompt[tag.end():]
         if token == "关闭提速":
@@ -133,7 +141,7 @@ def same_file(cwd, cmd, previous):
 
 
 def before(state, key, cmd, now, cwd, worker=False):
-    if state["mode"] not in ("默认", "快修") or not static_read(cmd):
+    if state.get("passive") or state["mode"] not in ("默认", "快修") or not static_read(cmd):
         if state["series"]:
             state["series"] = []
         if not (READ.match(cmd) or policy.is_check(cmd)):
@@ -176,7 +184,7 @@ def after(state, key, cmd, response, now):
         match = policy.TEST_COUNT.search(scan)
         if count is None and match:
             count = int(match[1] or match[2])
-        if count or diagnostics.DIAGNOSTIC.search(scan):
+        if count or diagnostics.DIAGNOSTIC.search(scan) or diagnostics.PY_ERRORS.search(scan):
             failed = True
     state["retry"] = None
     state["shells"] += 1
@@ -206,9 +214,11 @@ def after(state, key, cmd, response, now):
         state.setdefault("passed_at", elapsed)
     if state["ran_tests"]:
         state.setdefault("tests_at", elapsed)
+        if state["patches"] and state["phase"] == "收尾":
+            state.setdefault("validated_patch_at", elapsed)
     if state["improved"] > prior_improvements:
         state["streak"] = 1 if failed else 0
-    if state["mode"] == "观察":
+    if state["mode"] == "观察" or state.get("passive"):
         return
     reads, calls, seconds = state["limit"]
     # Send at most one targeted suggestion per result and four per turn.
@@ -245,11 +255,29 @@ def process(state, event, now):
     kind, tool = event["hook_event_name"], event.get("tool_name")
     if kind == "Stop":
         if state["stats"] or state["mode"] == "观察":
+            engine = state.get("engine", "command")
+            extra = f" · 模式 {engine}"
+            if "executed" in state:
+                extra += f" · 实测用例 {state['executed']}"
+            if state.get("inflight") or state.get("incomplete"):
+                extra += " · 部分结果未到，统计不完整"
+                if state["phase"] == "收尾":
+                    state.update(phase="验证", verification="结果未齐")
+            if state.get("late"):
+                extra += f" · 前轮迟到 {state['late']}条"
+            if state.get("stale"):
+                extra += f" · 过期结果 {state['stale']}"
+            if "prior_seconds" in state:
+                extra += f" · 上次同任务 {state['prior_seconds']}秒"
+            if state.get("fallback"):
+                extra += f" · 轻量接管 {state['fallback']}次"
+            if state.get("estimated_ms"):
+                extra += f" · 同步等待估计 {state['estimated_ms']:.0f}ms"
             elapsed = max(0, int(now - state["start"]))
             first = f"首次命令前 {state['first']}秒 · " if "first" in state else ""
             milestones = "".join(f" · {label} {state[field]}秒" for field, label in (
                 ("evidence_at", "首次线索"), ("patch_at", "首次补丁"), ("passed_at", "首次检查通过"),
-                ("tests_at", "首次实测通过")) if field in state)
+                ("tests_at", "首次实测通过"), ("validated_patch_at", "首次改后实测通过")) if field in state)
             lookups = state.get("lookups", 0)
             repeats = state.get("repeat_lookups", 0)
             ratio = f" · 重复查询 {repeats}/{lookups} ({repeats/lookups:.0%})" if lookups else ""
@@ -259,9 +287,10 @@ def process(state, event, now):
                 f"重复读取 {state['revisits']} · {state['tier']} · 最近状态 {state['verification']} · 疑似失败 {state['failures']} · 提醒 {state['tips']} · 跳过 {state['blocked']}"
                 f" · {state.get('phase', '定位')} · 重复失败 {state.get('repeat_failures', 0)}"
                 f" · 待复测 {len(state.get('pending', {}))}{'+' if state.get('overflow') else ''}"
-                f"{ratio}{milestones} · 钩子处理约 {state.get('hook_ms', 0):.1f}ms")}
+                f"{ratio}{milestones}{extra} · 钩子处理约 {state.get('hook_ms', 0):.1f}ms")}
         return
     if tool == "apply_patch" and kind == "PostToolUse":
+        state["patch_seq"] = state.get("seq", 0) + 1
         state.setdefault("patch_at", max(0, int(now - state["start"])))
         state.update(patches=state["patches"] + 1, reads=0, streak=0, series=[], recent=[], skipped=[],
                      queries=[], cache=[], retry=None, verification="改后待检查", last_error=None, phase="修改", idle=0)
@@ -274,13 +303,18 @@ def process(state, event, now):
         return
     cmd = cmd.strip()
     cwd = args.get("workdir") or args.get("cwd") or event.get("cwd")
-    if static_read(cmd) and project.local(cwd):
+    if cwd and not os.path.isabs(cwd) and event.get("cwd"):
+        cwd = os.path.normpath(os.path.join(event["cwd"], cwd))
+    # Untrusted worker arguments may identify a command's directory but cannot
+    # grant the worker filesystem access outside the registered project.
+    foreign = event.get("_worker") and os.path.normcase(cwd or "") != os.path.normcase(event.get("cwd") or "")
+    if static_read(cmd) and not foreign and project.local(cwd):
         key = policy.normalize_read(SIMPLE.fullmatch(cmd), cwd)
     else:
-        key = digest(cwd, cmd)
+        key = digest(os.path.normcase(os.path.normpath(cwd)) if cwd else "", cmd)
     if kind == "PreToolUse":
         state.setdefault("first", max(0, int(now - state["start"])))
-        if not project.local(cwd):
+        if foreign or not project.local(cwd):
             return
         return before(state, key, cmd, now, cwd, bool(event.get("_worker")))
     if kind == "PostToolUse":
@@ -291,7 +325,12 @@ def process(state, event, now):
 def start(event, now, db, key):
     prompt = event.get("prompt", "")
     mode, stats, coding = options(prompt)
+    lifecycle.prepare(db, now)
+    session = lifecycle.scope(event)
+    prior_turn = lifecycle.previous(db, session)
+    db.execute("DELETE FROM closed WHERE id=?", (key,))
     if mode == "关闭提速":
+        db.execute("DELETE FROM sessions WHERE id=?", (session,))
         db.execute("DELETE FROM turns WHERE id=?", (key,))
         return
     cwd = event.get("cwd")
@@ -300,10 +339,26 @@ def start(event, now, db, key):
     if os.environ.get("THUNDER_SHARE_TOOLS") == "1":
         tool_scope = digest("tools", os.name, os.environ.get("PATH"), os.environ.get("VIRTUAL_ENV"))
     clean = prompt
+    explicit_mode = False
     while TAG.match(clean):
-        clean = clean[TAG.match(clean).end():]
-    task = digest(" ".join(clean.split()))
-    strategy = policy.plan(clean, mode)
+        tag = TAG.match(clean)
+        explicit_mode |= (tag[1] or tag[2]) != "统计"
+        clean = clean[tag.end():]
+    follow = bool(prior_turn and lifecycle.FOLLOW.fullmatch(clean.strip()) and mode != "观察")
+    if follow:
+        coding = True
+        if not explicit_mode:
+            mode = prior_turn["mode"]
+        task = prior_turn["task"]
+        strategy = policy.tier_plan(prior_turn["tier"], mode)
+    else:
+        task = digest(" ".join(clean.split()), event.get("agent_id"))
+        strategy = policy.plan(clean, mode)
+    if not coding:
+        db.execute("DELETE FROM sessions WHERE id=?", (session,))
+        if not stats:
+            db.execute("DELETE FROM turns WHERE id=?", (key,))
+            return
     prior = history = None
     out = None
     if coding and mode != "观察":
@@ -318,11 +373,25 @@ def start(event, now, db, key):
             revision = project.inspect(cwd)[1]
             if revision and prior[0] == revision:
                 history = prior[1].split(":")[-1]
+        if follow:
+            info += " 沿用本会话上一项任务。"
+            if prior_turn.get("pending"):
+                info += f" 前轮有 {len(prior_turn['pending'])} 项原失败待复测。"
+        if prior_turn.get("late"):
+            info += f" 前轮有 {prior_turn['late']} 条迟到结果，仍有 {len(prior_turn.get('pending', {}))} 项待复测。"
         out = context("UserPromptSubmit", advice(mode, strategy, info, history))
     body = initial(now, mode, stats, strategy, project_id, task, history)
-    body["tool_scope"] = tool_scope
+    body.update(tool_scope=tool_scope, session=session, passive=not coding,
+                engine=event.get("_engine", lifecycle.RUNTIME.get("engine", "command")))
+    cold = lifecycle.RUNTIME.get("latency", {}).get("python_ms")
+    if cold:
+        body["estimated_ms"] = 2 * cold
+    if follow:
+        body["pending"] = prior_turn.get("pending", {})
+        body["overflow"] = prior_turn.get("overflow", False)
     if prior and history and ":" in prior[1]:
-        body["pending"] = {prior[1].split(":")[0]: history}
+        body.setdefault("pending", {})[prior[1].split(":")[0]] = history
+    lifecycle.remember(db, key, body, now, create=True)
     db.execute("DELETE FROM missing WHERE at<=?", (now - 3600,))
     db.execute("DELETE FROM turns WHERE at < ?", (now - 86400,))
     db.execute("DELETE FROM turns WHERE id IN (SELECT id FROM turns ORDER BY at DESC LIMIT -1 OFFSET 127)")
@@ -359,6 +428,8 @@ def handle(event, data_dir, now, connection=None):
             db.execute("CREATE TABLE IF NOT EXISTS failures (id TEXT PRIMARY KEY, at REAL, version TEXT, signature TEXT)")
             out = start(event, now, db, key)
             db.commit()
+            if out or db.execute("SELECT 1 FROM turns WHERE id=?", (key,)).fetchone():
+                lifecycle.heartbeat("submit")
             return out
         # A pre-hook for a non-read usually needs no mutation. Never take the
         # write lock for this case, re-read under lock before any mutation.
@@ -370,13 +441,24 @@ def handle(event, data_dir, now, connection=None):
             if not row:
                 return
             snapshot = json.loads(row[0])
-            if "first" in snapshot and not snapshot.get("series") and not snapshot.get("cache"):
+            if (not lifecycle.call_id(event) and "first" in snapshot and not snapshot.get("series")
+                    and not snapshot.get("cache") and not snapshot.get("estimated_ms")):
+                return
+        if kind == "Stop":
+            try:
+                lifecycle.wait_for_results(db, key)
+            except sqlite3.OperationalError:
                 return
         db.execute("BEGIN IMMEDIATE")
         try:
             row = db.execute("SELECT body FROM turns WHERE id=?", (key,)).fetchone()
         except sqlite3.OperationalError:
             return
+        late = False
+        if not row and kind == "PostToolUse":
+            row = db.execute("SELECT body,at FROM closed WHERE id=? AND at>=?",
+                             (key, now-lifecycle.LATE_TTL)).fetchone()
+            late = bool(row)
         if not row:
             return
         state = json.loads(row[0])
@@ -386,14 +468,38 @@ def handle(event, data_dir, now, connection=None):
         if event.get("_worker") and state["project"] != digest(os.path.normcase(event.get("cwd") or "")):
             return
         first_pre = kind == "PreToolUse" and "first" not in state
+        uid = lifecycle.call_id(event)
+        if kind == "PostToolUse":
+            before_stale = state.get("stale", 0)
+            if not lifecycle.accept(state, uid, event):
+                if not late and state.get("stale", 0) > before_stale:
+                    db.execute("UPDATE turns SET body=? WHERE id=?", (json.dumps(state), key))
+                return
+            if event.get("_worker"):
+                state["engine"] = "mcp"
+            elif state.get("engine") in ("mcp", "lite-fallback"):
+                state["engine"] = "lite-fallback"
+                state["fallback"] = state.get("fallback", 0) + 1
+        if kind == "Stop":
+            lifecycle.close(db, key, state, now)
+        elif kind == "PreToolUse" or event.get("_worker"):
+            metric = "stdio_ms" if event.get("_worker") else "python_ms"
+            cost = lifecycle.RUNTIME.get("latency", {}).get(metric)
+            if cost:
+                state["estimated_ms"] = state.get("estimated_ms", 0) + cost
         out = process(state, event, now)
+        if kind == "PreToolUse" and not out:
+            lifecycle.begin(state, uid)
+        if late:
+            lifecycle.amend(db, key, state, row[1])
+            return
         check_key = state.pop("_check_key", None)
+        if check_key and state.get("verified") and check_key not in state.get("pending", {}):
+            state["resolved"] = (state.get("resolved", []) + [check_key])[-24:]
         changed_tool = state.pop("_tool", None)
         memory = digest(state["project"], state["task"])
-        if kind == "Stop":
-            db.execute("DELETE FROM turns WHERE id=?", (key,))
-        else:
-            if kind == "PostToolUse" and state["mode"] != "观察":
+        if kind != "Stop":
+            if kind == "PostToolUse" and state["mode"] != "观察" and not state.get("passive"):
                 if changed_tool:
                     name, unavailable = changed_tool
                     scope = state.get("tool_scope", state["project"])
@@ -419,6 +525,9 @@ def handle(event, data_dir, now, connection=None):
             if body != row[0]:
                 db.execute("UPDATE turns SET at=?,body=? WHERE id=?", (now, body, key))
         db.commit()
+        lifecycle.heartbeat({"PreToolUse":"pre", "PostToolUse":"post", "Stop":"stop"}[kind])
+        if kind == "PostToolUse" and state.get("engine") in ("mcp", "lite-fallback"):
+            lifecycle.heartbeat("mcp" if event.get("_worker") else "fallback")
         return out
 
 

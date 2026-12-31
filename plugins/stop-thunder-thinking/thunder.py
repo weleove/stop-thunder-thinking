@@ -159,14 +159,16 @@ def diagnose(root, log, db, limit=2400, build_dir="build"):
         report["notes"].append("源码不可读或行号已变化，请核对日志版本。")
         return report
     terms = list(dict.fromkeys(re.findall(r"\b([a-zA-Z_]\w*)\s*\(", lines[line-1][:512])))
+    snapshot = None
     if terms:
-        refs = project.index(root, db, terms)
+        snapshot = project.inspect(root, limit=6000, seconds=2, focus=[path])
+        refs = project.index(root, db, terms, snapshot=snapshot)
         report["definitions"] = refs["symbols"]
         if refs["partial"]:
             report["notes"].append("符号查找不完整。")
     if path.lower().endswith((".java", ".kt") + toolchains.NATIVE):
         try:
-            analysis = impact.analyze(root, path, build_dir, db)
+            analysis = impact.analyze(root, path, build_dir, db, snapshot=snapshot)
             for key in ("module", "affected", "dependents", "targets", "linked_targets", "commands",
                         "regression_commands", "gtest_filter", "partial"):
                 if key in analysis:
@@ -182,6 +184,9 @@ def diagnose(root, log, db, limit=2400, build_dir="build"):
 def main():
     ap = argparse.ArgumentParser(description="止雷提速 · 本地工作助手")
     sub = ap.add_subparsers(dest="op", required=True)
+    p = sub.add_parser("doctor", help="检查安装、近 24 小时钩子记录和常驻服务，隔离回放不调用模型")
+    p.add_argument("--codex", help="本机 Codex 可执行文件路径")
+    p.add_argument("--offline", action="store_true", help="仅回放本地钩子，不调用 Codex")
     for name in ("plan", "run"):
         p = sub.add_parser(name, help="预览推理档位" if name == "plan" else "使用当前 Codex 执行任务")
         p.add_argument("prompt", nargs="?", help="省略时从标准输入读任务")
@@ -213,6 +218,10 @@ def main():
         if name != "profile":
             p.add_argument("--build-dir", default="build", help="已配置的 CMake 构建目录，相对项目根目录")
     args = ap.parse_args()
+    if args.op == "doctor":
+        import runtime_probe
+        print(json.dumps(runtime_probe.doctor(args.codex, args.offline), ensure_ascii=False, indent=2))
+        return 0
     if args.op in ("plan", "run"):
         text = args.prompt if args.prompt is not None else (input("任务 > ") if sys.stdin.isatty() else sys.stdin.read())
         return run_prompt(text, args.supported, args.codex, args.op == "plan")

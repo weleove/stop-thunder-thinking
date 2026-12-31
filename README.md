@@ -1,4 +1,4 @@
-# 止雷提速 · Stop Thunder Thinking 2.2
+# 止雷提速 · Stop Thunder Thinking 2.4
 
 用于 Windows 本地 Codex 的第三方模型工作流插件。它按任务难度调整探索预算，识别重复读取和相同失败，帮助模型更早做有意义的验证。
 
@@ -12,7 +12,24 @@
 
 [完整使用说明](plugins/stop-thunder-thinking/README.md) · [验证结果与复测方法](BENCHMARKS.md)
 
-## v2.2 从错误定位到复测
+## v2.4 运行诊断和连续对话
+
+推荐使用 `Install-Auto.cmd`。它会实测 Python 启动时间和常驻往返时间，并在隔离的 Codex 中检查服务是否可用。常驻模式下，异步钩子会接管未送达的命令后事件。主机拒绝访问时自动安装轻量版。
+
+```powershell
+python -I -S -B -X utf8 .\plugins\stop-thunder-thinking\thunder.py doctor
+```
+
+`doctor` 查看安装、启用、最近钩子事件、本地回放和隔离连接结果。只做本地回放可加 `--offline`。没有证据的状态保留为未知。
+
+在同一会话和项目中，先发「[快修] 修复登录测试失败」，下一轮发「继续」可以沿用快修并保留待复测项。用「[深查] 还是报错」切换策略，用「[默认] 继续」恢复自动分级。统计标签按轮使用。
+
+## v2.3 验证准确性与查询速度
+
+- 对相同命令按执行目录和代理隔离。全跳过、缓存命中和没有实测证据的测试成功不会消除原失败。处理重复、逆序和结束后迟到的事件。
+- `diagnose` 共享一次扫描，`find` 批量查询符号缓存。Java 测试类按每批八个拆分，Windows 路径统一目录大小写，Make 与 CMake 的同名目标分开处理。
+
+## 从错误定位到复测
 
 在项目根目录把 `$tool` 指向解压出的 `thunder.py`。以下命令只给出建议，不执行项目构建。
 
@@ -64,6 +81,6 @@ python -B benchmark.py --tokens
 python -B build.py
 ```
 
-构建脚本检查两份插件清单、图标、钩子、技能元数据和压缩包内容。产物位于 `dist/stop-thunder-thinking-2.2.0.zip`。修改 `plugins/stop-thunder-thinking` 中的源码，重新打包后再安装，不直接编辑 Codex 缓存。
+构建脚本检查两份插件清单、图标、钩子、技能元数据和压缩包内容。产物位于 `dist/stop-thunder-thinking-2.4.0.zip`。修改 `plugins/stop-thunder-thinking` 中的源码，重新打包后再安装，不直接编辑 Codex 缓存。
 
 安装器通过本机 Codex 注册独立的本地市场。插件不要求提供 API 密钥，不会自动更改当前模型或绕过审批。使用 `thunder.py run` 会调用用户原有的 Codex 配置，可能产生供应商费用。

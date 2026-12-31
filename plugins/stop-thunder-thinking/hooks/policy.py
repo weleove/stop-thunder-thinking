@@ -45,6 +45,10 @@ def classify(prompt):
 
 def plan(prompt, mode):
     tier = classify(prompt)
+    return tier_plan(tier, mode)
+
+
+def tier_plan(tier, mode):
     reads, calls, seconds, effort = OVERRIDE.get(mode, TIERS[tier])
     return {"tier": tier, "limit": [reads, calls, seconds], "effort": effort}
 
@@ -138,7 +142,8 @@ def assess(state, key, cmd, scan, code, failed, repeated, read, check, count, ra
         if not repeat_failure:
             state["stalled"] = 0
     elif verified:
-        pending.pop(key, None)
+        if execution == "ran" or not diagnostics.TEST_COMMAND.search(cmd):
+            pending.pop(key, None)
         state["errors"] = list(pending.values())
         state["last_error"] = next(iter(pending.values()), None)
         if not pending and not state.get("overflow") and execution == "ran" and state["patches"]:
@@ -147,6 +152,11 @@ def assess(state, key, cmd, scan, code, failed, repeated, read, check, count, ra
         state["verification"] = "本次成功，原失败待复测"
     state["verified"] = bool(verified)
     state["ran_tests"] = bool(verified and execution == "ran")
+    if execution == "ran" or (check and diagnostics.TEST_COMMAND.search(cmd)
+                              and execution not in ("cached", "empty")):
+        total = diagnostics.executed_count(scan)
+        if total is not None:
+            state["executed"] = state.get("executed", 0) + total
     if improved or verified:
         state["stalled"] = 0
         state["idle"] = 0
