@@ -16,7 +16,11 @@ import diagnostics
 import lifecycle
 from project import digest
 
+<<<<<<< HEAD
 TAG = re.compile(r"^\s*(?:\[(快修|深查|观察|关闭提速|统计|默认)\]|【(快修|深查|观察|关闭提速|统计|默认)】)")
+=======
+TAG = re.compile(r"^\s*(?:\[(快修|深查|观察|关闭提速|统计)\]|【(快修|深查|观察|关闭提速|统计)】)")
+>>>>>>> 015f5f0ed79ddd4abc4cf4da82371d2470b016eb
 ALTERNATIVES = {"rg": "Select-String" if os.name == "nt" else "grep",
                 "mvn": "项目的 mvnw", "gradle": "项目的 gradlew", "pytest": "python -m pytest",
                 "python3": "python", "grep": "Select-String" if os.name == "nt" else "git grep"}
@@ -214,8 +218,11 @@ def after(state, key, cmd, response, now):
         state.setdefault("passed_at", elapsed)
     if state["ran_tests"]:
         state.setdefault("tests_at", elapsed)
+<<<<<<< HEAD
         if state["patches"] and state["phase"] == "收尾":
             state.setdefault("validated_patch_at", elapsed)
+=======
+>>>>>>> 015f5f0ed79ddd4abc4cf4da82371d2470b016eb
     if state["improved"] > prior_improvements:
         state["streak"] = 1 if failed else 0
     if state["mode"] == "观察" or state.get("passive"):
@@ -277,7 +284,11 @@ def process(state, event, now):
             first = f"首次命令前 {state['first']}秒 · " if "first" in state else ""
             milestones = "".join(f" · {label} {state[field]}秒" for field, label in (
                 ("evidence_at", "首次线索"), ("patch_at", "首次补丁"), ("passed_at", "首次检查通过"),
+<<<<<<< HEAD
                 ("tests_at", "首次实测通过"), ("validated_patch_at", "首次改后实测通过")) if field in state)
+=======
+                ("tests_at", "首次实测通过")) if field in state)
+>>>>>>> 015f5f0ed79ddd4abc4cf4da82371d2470b016eb
             lookups = state.get("lookups", 0)
             repeats = state.get("repeat_lookups", 0)
             ratio = f" · 重复查询 {repeats}/{lookups} ({repeats/lookups:.0%})" if lookups else ""
@@ -287,10 +298,16 @@ def process(state, event, now):
                 f"重复读取 {state['revisits']} · {state['tier']} · 最近状态 {state['verification']} · 疑似失败 {state['failures']} · 提醒 {state['tips']} · 跳过 {state['blocked']}"
                 f" · {state.get('phase', '定位')} · 重复失败 {state.get('repeat_failures', 0)}"
                 f" · 待复测 {len(state.get('pending', {}))}{'+' if state.get('overflow') else ''}"
+<<<<<<< HEAD
                 f"{ratio}{milestones}{extra} · 钩子处理约 {state.get('hook_ms', 0):.1f}ms")}
         return
     if tool == "apply_patch" and kind == "PostToolUse":
         state["patch_seq"] = state.get("seq", 0) + 1
+=======
+                f"{ratio}{milestones} · 钩子处理约 {state.get('hook_ms', 0):.1f}ms")}
+        return
+    if tool == "apply_patch" and kind == "PostToolUse":
+>>>>>>> 015f5f0ed79ddd4abc4cf4da82371d2470b016eb
         state.setdefault("patch_at", max(0, int(now - state["start"])))
         state.update(patches=state["patches"] + 1, reads=0, streak=0, series=[], recent=[], skipped=[],
                      queries=[], cache=[], retry=None, verification="改后待检查", last_error=None, phase="修改", idle=0)
@@ -341,6 +358,7 @@ def start(event, now, db, key):
     clean = prompt
     explicit_mode = False
     while TAG.match(clean):
+<<<<<<< HEAD
         tag = TAG.match(clean)
         explicit_mode |= (tag[1] or tag[2]) != "统计"
         clean = clean[tag.end():]
@@ -359,6 +377,11 @@ def start(event, now, db, key):
         if not stats:
             db.execute("DELETE FROM turns WHERE id=?", (key,))
             return
+=======
+        clean = clean[TAG.match(clean).end():]
+    task = digest(" ".join(clean.split()))
+    strategy = policy.plan(clean, mode)
+>>>>>>> 015f5f0ed79ddd4abc4cf4da82371d2470b016eb
     prior = history = None
     out = None
     if coding and mode != "观察":
@@ -373,6 +396,7 @@ def start(event, now, db, key):
             revision = project.inspect(cwd)[1]
             if revision and prior[0] == revision:
                 history = prior[1].split(":")[-1]
+<<<<<<< HEAD
         if follow:
             info += " 沿用本会话上一项任务。"
             if prior_turn.get("pending"):
@@ -392,6 +416,13 @@ def start(event, now, db, key):
     if prior and history and ":" in prior[1]:
         body.setdefault("pending", {})[prior[1].split(":")[0]] = history
     lifecycle.remember(db, key, body, now, create=True)
+=======
+        out = context("UserPromptSubmit", advice(mode, strategy, info, history))
+    body = initial(now, mode, stats, strategy, project_id, task, history)
+    body["tool_scope"] = tool_scope
+    if prior and history and ":" in prior[1]:
+        body["pending"] = {prior[1].split(":")[0]: history}
+>>>>>>> 015f5f0ed79ddd4abc4cf4da82371d2470b016eb
     db.execute("DELETE FROM missing WHERE at<=?", (now - 3600,))
     db.execute("DELETE FROM turns WHERE at < ?", (now - 86400,))
     db.execute("DELETE FROM turns WHERE id IN (SELECT id FROM turns ORDER BY at DESC LIMIT -1 OFFSET 127)")
@@ -441,6 +472,7 @@ def handle(event, data_dir, now, connection=None):
             if not row:
                 return
             snapshot = json.loads(row[0])
+<<<<<<< HEAD
             if (not lifecycle.call_id(event) and "first" in snapshot and not snapshot.get("series")
                     and not snapshot.get("cache") and not snapshot.get("estimated_ms")):
                 return
@@ -448,6 +480,9 @@ def handle(event, data_dir, now, connection=None):
             try:
                 lifecycle.wait_for_results(db, key)
             except sqlite3.OperationalError:
+=======
+            if "first" in snapshot and not snapshot.get("series") and not snapshot.get("cache"):
+>>>>>>> 015f5f0ed79ddd4abc4cf4da82371d2470b016eb
                 return
         db.execute("BEGIN IMMEDIATE")
         try:
@@ -468,6 +503,7 @@ def handle(event, data_dir, now, connection=None):
         if event.get("_worker") and state["project"] != digest(os.path.normcase(event.get("cwd") or "")):
             return
         first_pre = kind == "PreToolUse" and "first" not in state
+<<<<<<< HEAD
         uid = lifecycle.call_id(event)
         if kind == "PostToolUse":
             before_stale = state.get("stale", 0)
@@ -500,6 +536,16 @@ def handle(event, data_dir, now, connection=None):
         memory = digest(state["project"], state["task"])
         if kind != "Stop":
             if kind == "PostToolUse" and state["mode"] != "观察" and not state.get("passive"):
+=======
+        out = process(state, event, now)
+        check_key = state.pop("_check_key", None)
+        changed_tool = state.pop("_tool", None)
+        memory = digest(state["project"], state["task"])
+        if kind == "Stop":
+            db.execute("DELETE FROM turns WHERE id=?", (key,))
+        else:
+            if kind == "PostToolUse" and state["mode"] != "观察":
+>>>>>>> 015f5f0ed79ddd4abc4cf4da82371d2470b016eb
                 if changed_tool:
                     name, unavailable = changed_tool
                     scope = state.get("tool_scope", state["project"])

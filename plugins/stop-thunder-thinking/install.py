@@ -18,8 +18,13 @@ import runtime_probe
 FILES = ("plugin.json", ".codex-plugin/plugin.json", "assets/bolt.svg",
          "hooks/hooks.json", "hooks/guard.py", "hooks/policy.py", "hooks/project.py",
          "hooks/toolchains.py", "hooks/impact.py", "hooks/diagnostics.py",
+<<<<<<< HEAD
          "hooks/dependency.py", "hooks/buildinfo.py", "hooks/lifecycle.py",
          "hooks/worker.py", "runtime_probe.py", "thunder.py", "install.py", "skills/fast-fix/SKILL.md")
+=======
+         "hooks/dependency.py", "hooks/buildinfo.py",
+         "hooks/worker.py", "thunder.py", "install.py", "skills/fast-fix/SKILL.md")
+>>>>>>> 015f5f0ed79ddd4abc4cf4da82371d2470b016eb
 
 
 def find_codex():
@@ -99,7 +104,11 @@ def stage(root, engine="command", metrics=None):
     manifest.write_text(json.dumps(table, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
+<<<<<<< HEAD
 def connected(exe, env, folder, details=None):
+=======
+def connected(exe, env, folder):
+>>>>>>> 015f5f0ed79ddd4abc4cf4da82371d2470b016eb
     """Ask an isolated Codex host to list actual tools, without starting a turn."""
     packets = [
         dict(id=1, method="initialize", params={"clientInfo": {"name": "thunder_probe", "version": "1"}}),
@@ -110,15 +119,19 @@ def connected(exe, env, folder, details=None):
                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                             text=True, encoding="utf8", errors="replace")
     ready = threading.Event()
+<<<<<<< HEAD
     if details is None:
         details = {}
     details["status"] = "timeout"
+=======
+>>>>>>> 015f5f0ed79ddd4abc4cf4da82371d2470b016eb
 
     def receive():
         for line in proc.stdout:
             try:
                 message = json.loads(line)
                 if message.get("id") == 2:
+<<<<<<< HEAD
                     details["status"] = "not_found"
                     for server in message.get("result", {}).get("data", []):
                         if server.get("name") != MARKET:
@@ -131,6 +144,12 @@ def connected(exe, env, folder, details=None):
                             details["status"] = "access_denied"
                         else:
                             details["status"] = "unavailable"
+=======
+                    for server in message.get("result", {}).get("data", []):
+                        if (server.get("name") == MARKET and not server.get("toolsError")
+                                and "on_event" in server.get("tools", {})):
+                            ready.set()
+>>>>>>> 015f5f0ed79ddd4abc4cf4da82371d2470b016eb
                     break
             except (ValueError, TypeError, AttributeError):
                 continue
@@ -154,7 +173,11 @@ def connected(exe, env, folder, details=None):
         proc.stdout.close()
 
 
+<<<<<<< HEAD
 def auto_engine(exe, home, metrics=None, details=None):
+=======
+def auto_engine(exe, home):
+>>>>>>> 015f5f0ed79ddd4abc4cf4da82371d2470b016eb
     """Probe with only this plugin installed. Do not start other configured servers."""
     try:
         home.mkdir(parents=True, exist_ok=True)
@@ -162,11 +185,18 @@ def auto_engine(exe, home, metrics=None, details=None):
             root = Path(tmp) / "source"
             stage(root, "mcp")
             env = dict(os.environ, CODEX_HOME=tmp)
+<<<<<<< HEAD
             # A '#' in a Windows temp path is parsed as a git ref by some hosts.
             for args in (["marketplace", "add", "./source"], ["add", SELECTOR]):
                 subprocess.run([exe, "plugin", *args], env=env, cwd=tmp, check=True, timeout=25,
                                stdin=subprocess.DEVNULL, capture_output=True)
             if connected(exe, env, tmp, details) and (metrics is None or runtime_probe.fast_enough(metrics)):
+=======
+            for args in (["marketplace", "add", str(root)], ["add", SELECTOR]):
+                subprocess.run([exe, "plugin", *args], env=env, cwd=tmp, check=True, timeout=25,
+                               stdin=subprocess.DEVNULL, capture_output=True)
+            if connected(exe, env, tmp):
+>>>>>>> 015f5f0ed79ddd4abc4cf4da82371d2470b016eb
                 return "mcp"
     except (OSError, RuntimeError, subprocess.SubprocessError):
         pass
@@ -204,6 +234,7 @@ def main():
         return
     if sys.version_info < (3, 9):
         raise RuntimeError("请使用 Python 3.9 或更高版本。")
+<<<<<<< HEAD
     metrics = runtime_probe.measurements()
     if args.engine == "auto":
         details = {}
@@ -212,6 +243,13 @@ def main():
     stage(root, args.engine, metrics)
     subprocess.run([exe, "plugin", "marketplace", "add", "./" + root.name],
                    cwd=home, check=True, timeout=60)
+=======
+    if args.engine == "auto":
+        args.engine = auto_engine(exe, home)
+        print("隔离检测已连接常驻服务。" if args.engine == "mcp" else "未确认常驻工具可用，自动切换为轻量模式。")
+    stage(root, args.engine)
+    run("marketplace", "add", str(root))
+>>>>>>> 015f5f0ed79ddd4abc4cf4da82371d2470b016eb
     run("add", SELECTOR)
     print("安装完成。重启 Codex，在设置 → Hooks 中审阅止雷提速的钩子，再开新对话。")
     if args.engine == "mcp":

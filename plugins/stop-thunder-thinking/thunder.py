@@ -159,16 +159,25 @@ def diagnose(root, log, db, limit=2400, build_dir="build"):
         report["notes"].append("源码不可读或行号已变化，请核对日志版本。")
         return report
     terms = list(dict.fromkeys(re.findall(r"\b([a-zA-Z_]\w*)\s*\(", lines[line-1][:512])))
+<<<<<<< HEAD
     snapshot = None
     if terms:
         snapshot = project.inspect(root, limit=6000, seconds=2, focus=[path])
         refs = project.index(root, db, terms, snapshot=snapshot)
+=======
+    if terms:
+        refs = project.index(root, db, terms)
+>>>>>>> 015f5f0ed79ddd4abc4cf4da82371d2470b016eb
         report["definitions"] = refs["symbols"]
         if refs["partial"]:
             report["notes"].append("符号查找不完整。")
     if path.lower().endswith((".java", ".kt") + toolchains.NATIVE):
         try:
+<<<<<<< HEAD
             analysis = impact.analyze(root, path, build_dir, db, snapshot=snapshot)
+=======
+            analysis = impact.analyze(root, path, build_dir, db)
+>>>>>>> 015f5f0ed79ddd4abc4cf4da82371d2470b016eb
             for key in ("module", "affected", "dependents", "targets", "linked_targets", "commands",
                         "regression_commands", "gtest_filter", "partial"):
                 if key in analysis:
