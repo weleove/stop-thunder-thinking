@@ -25,11 +25,7 @@ def dispatch(request, folder, connection=None):
     if name == "initialize":
         version = params.get("protocolVersion", "2025-06-18")
         return {"protocolVersion": version, "capabilities": {"tools": {}},
-<<<<<<< HEAD
                 "serverInfo": {"name": "stop-thunder-local", "version": "2.4.0"}}
-=======
-                "serverInfo": {"name": "stop-thunder-local", "version": "2.2.0"}}
->>>>>>> 015f5f0ed79ddd4abc4cf4da82371d2470b016eb
     if name == "ping":
         return {}
     if name == "tools/list":
@@ -48,7 +44,6 @@ def dispatch(request, folder, connection=None):
     if not ev.get("agent_id"):
         ev.pop("agent_id", None)
     ev["_worker"] = True
-<<<<<<< HEAD
     # When the host has no stable call id, only the async companion may
     # account for Post. A content hash cannot distinguish legitimate repeats.
     if (guard.lifecycle.RUNTIME.get("engine") == "mcp" and ev["hook_event_name"] == "PostToolUse"
@@ -56,9 +51,6 @@ def dispatch(request, folder, connection=None):
         result = {}
     else:
         result = guard.handle(ev, folder, time.time(), connection) or {}
-=======
-    result = guard.handle(ev, folder, time.time(), connection) or {}
->>>>>>> 015f5f0ed79ddd4abc4cf4da82371d2470b016eb
     return {"content": [{"type": "text", "text": json.dumps(result, ensure_ascii=False)}], "structuredContent": result}
 
 

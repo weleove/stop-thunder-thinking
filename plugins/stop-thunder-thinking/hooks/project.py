@@ -249,7 +249,6 @@ def index(root, db, term=None, snapshot=None):
         current.add(key)
         row = saved.get(key)
         if row and row[0] == version:
-<<<<<<< HEAD
             try:
                 refs, truncated = json.loads(row[1])
                 if not isinstance(refs, dict) or not isinstance(truncated, bool):
@@ -257,9 +256,6 @@ def index(root, db, term=None, snapshot=None):
             except (ValueError, TypeError):
                 row = None
         if row and row[0] == version:
-=======
-            refs, truncated = json.loads(row[1])
->>>>>>> 015f5f0ed79ddd4abc4cf4da82371d2470b016eb
             skipped += int(truncated)
             reused += 1
         else:
@@ -279,11 +275,7 @@ def index(root, db, term=None, snapshot=None):
                     skipped += 1
                     truncated = True
                     break
-<<<<<<< HEAD
             updates.append((project, key, version, json.dumps([refs, truncated])))
-=======
-            db.execute("INSERT OR REPLACE INTO symbols VALUES(?,?,?,?)", (project, key, version, json.dumps([refs, truncated])))
->>>>>>> 015f5f0ed79ddd4abc4cf4da82371d2470b016eb
             refreshed += 1
         for symbol in wanted:
             if symbol not in refs:
@@ -293,11 +285,8 @@ def index(root, db, term=None, snapshot=None):
                 found.setdefault(wanted[symbol], []).append([path, refs[symbol]])
             else:
                 skipped += 1
-<<<<<<< HEAD
     if updates:
         db.executemany("INSERT OR REPLACE INTO symbols VALUES(?,?,?,?)", updates)
-=======
->>>>>>> 015f5f0ed79ddd4abc4cf4da82371d2470b016eb
     if complete:
         obsolete = saved.keys() - current
         db.executemany("DELETE FROM symbols WHERE project=? AND file=?", [(project, k) for k in obsolete])

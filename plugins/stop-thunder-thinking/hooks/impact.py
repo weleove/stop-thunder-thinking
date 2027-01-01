@@ -1,5 +1,6 @@
 """On-demand, bounded dependency analysis. Results are data, never shell input to this plugin."""
 from collections import defaultdict, deque
+import os
 import posixpath as pp
 import re
 
@@ -78,7 +79,6 @@ def java(root, paths, docs, report, configs, reverse):
         report["partial"] = True
     for mod in [module] + sorted(clients)[:40]:
         selected = sorted(tests[mod])
-<<<<<<< HEAD
         if len(selected) > 20:
             report["partial"] = True
             report.setdefault("unlisted_tests", {})[mod or "."] = len(selected) - 20
@@ -95,16 +95,6 @@ def java(root, paths, docs, report, configs, reverse):
                 report[group].append(command)
             if "-am" in command:
                 break
-=======
-        if len(selected) > 8:
-            report["partial"] = True
-        command = java_command(root, mod, configs, graph.get(mod), selected, report)
-        if command:
-            # Keep broad regression suggestions distinct from targeted test runs.
-            group = "commands" if mod == module or selected else "regression_commands"
-            if command not in report[group]:
-                report[group].append(command)
->>>>>>> 015f5f0ed79ddd4abc4cf4da82371d2470b016eb
 
 
 def java_command(root, module, configs, requires, tests, report):
@@ -185,13 +175,8 @@ def native(paths, docs, report, build_dir, reverse):
                 if not pp.dirname(p):
                     origins[tool].add(target)
                 for item in inputs.split():
-<<<<<<< HEAD
                     sources_for[target].update(resolve(p, item))
                     links_for[item].add(target)
-=======
-                    targets[target].update(resolve(p, item))
-                    linked[item].add(target)
->>>>>>> 015f5f0ed79ddd4abc4cf4da82371d2470b016eb
     buildinfo.augment(docs, build_dir, targets, linked, origins, reverse, report)
     affected = reachable(paths, reverse)
     direct = {name for name, sources in targets.items() if affected & sources}
@@ -248,11 +233,7 @@ def native(paths, docs, report, build_dir, reverse):
         report["notes"].append("核对测试二进制后使用 --gtest_filter。参数化用例先列出实际名称。")
 
 
-<<<<<<< HEAD
 def analyze(root, file=None, build_dir="build", db=None, snapshot=None):
-=======
-def analyze(root, file=None, build_dir="build", db=None):
->>>>>>> 015f5f0ed79ddd4abc4cf4da82371d2470b016eb
     if not file:
         paths, _, complete = project.inspect(root, limit=6000, seconds=2)
         return dict(project.profile(root, paths), partial=not complete)
@@ -265,7 +246,6 @@ def analyze(root, file=None, build_dir="build", db=None):
         if not hit or not item.lower().endswith((".java", ".kt") + toolchains.NATIVE):
             raise ValueError("请选择项目内普通 Java、Kotlin 或 C/C++ 源文件或头文件")
         focus[pp.normpath(item.replace("\\", "/"))] = project.stamp(hit[1])
-<<<<<<< HEAD
     if snapshot is None:
         snapshot = project.inspect(root, limit=6000, seconds=2, focus=focus)
     paths, _, complete = snapshot
@@ -273,10 +253,6 @@ def analyze(root, file=None, build_dir="build", db=None):
     if os.name == "nt":
         canonical = {os.path.normcase(name): name for name in entries}
         focus = {canonical.get(os.path.normcase(name), name): stamp for name, stamp in focus.items()}
-=======
-    paths, _, complete = project.inspect(root, limit=6000, seconds=2, focus=focus)
-    entries = dict(paths)
->>>>>>> 015f5f0ed79ddd4abc4cf4da82371d2470b016eb
     if not complete:
         # Pinned files and their module manifests survive an unrelated scan limit.
         for path in focus:

@@ -1,6 +1,5 @@
 # 止雷提速测试记录
 
-<<<<<<< HEAD
 ## 2.4.0 含 2.3 修复
 
 在 Windows、Python 3.13.5、Codex CLI 0.180.0-alpha.5.1 下运行 `python -B -m unittest discover -s tests`，109 项通过。使用 `python -B build.py` 校验压缩包中全部 23 个文件，另以 Python 3.9 语法解析源码。没有在 Python 3.9 解释器上实际运行。
@@ -37,8 +36,6 @@
 
 独立 worker 回放成功，Codex app-server 启动常驻服务仍报 Windows 拒绝访问，自动安装选择 lite。手动装入 mcp 配置后，模拟主机未投递回调，异步命令后钩子接管并正确记录两条通过用例。双路投递、恢复、逆序、超时、跨目录和代理隔离由单元测试回放。尚未在成功连接的桌面会话中实测常驻服务或其恢复过程。
 
-=======
->>>>>>> 015f5f0ed79ddd4abc4cf4da82371d2470b016eb
 ## 2.2.0 增量分析和复测
 
 Windows 本地运行 `python -B -m unittest discover -s tests` 和 `python -B benchmark.py --impact`。新增用例覆盖跳过与缓存结果、跨命令失败保留、探索提醒、环境隔离、跨模块选择、深目录、索引截断、编译数据库、CMake File API、增量节选、日志定位和自动降级。安装验证使用临时 CODEX_HOME，不调用模型。

@@ -75,7 +75,6 @@ PY_SUMMARY = re.compile(r"(?im)^Ran (\d+) tests?\b[^\n]*\n\s*OK(?: \(skipped=(\d
 PASSED = re.compile(r"(?i)\b[1-9]\d* passed\b|\[\s*PASSED\s*\]\s*[1-9]\d* tests?\b|OK \([1-9]\d* tests?\)")
 
 
-<<<<<<< HEAD
 PY_ERRORS = re.compile(r"(?im)^(?:[=\s]+)?(?:\d+\s+\w+,\s*)*\b[1-9]\d* errors?\b(?=,| in |$)")
 GO_CACHE = re.compile(r"(?m)^ok\s+\S+\s+\(cached\)")
 GO_RAN = re.compile(r"(?m)^ok\s+\S+\s+\d+(?:\.\d+)?s\s*$")
@@ -116,14 +115,11 @@ def executed_count(scan):
     return None
 
 
-=======
->>>>>>> 015f5f0ed79ddd4abc4cf4da82371d2470b016eb
 def execution(scan, ran):
     """Separate command success from evidence that a test actually ran."""
     summary = PY_SUMMARY.search(scan)
     if summary:
         return "ran" if int(summary[1]) > int(summary[2] or 0) else "empty"
-<<<<<<< HEAD
     if (ctest_skips(scan) or re.search(r"(?i)\d+ tests? completed, \d+ failed, \d+ skipped", scan)) and not ran:
         return "empty"
     if re.search(r"(?im)^.*\[(?:no test files|no tests to run)\]", scan) and not GO_RAN.search(scan):
@@ -131,9 +127,6 @@ def execution(scan, ran):
     if GO_CACHE.search(scan):
         return "cached"
     if ran or PASSED.search(scan) or GO_RAN.search(scan):
-=======
-    if ran or PASSED.search(scan):
->>>>>>> 015f5f0ed79ddd4abc4cf4da82371d2470b016eb
         return "ran"
     if CACHED.search(scan):
         return "cached"

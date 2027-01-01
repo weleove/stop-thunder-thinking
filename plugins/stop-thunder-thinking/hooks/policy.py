@@ -142,12 +142,8 @@ def assess(state, key, cmd, scan, code, failed, repeated, read, check, count, ra
         if not repeat_failure:
             state["stalled"] = 0
     elif verified:
-<<<<<<< HEAD
         if execution == "ran" or not diagnostics.TEST_COMMAND.search(cmd):
             pending.pop(key, None)
-=======
-        pending.pop(key, None)
->>>>>>> 015f5f0ed79ddd4abc4cf4da82371d2470b016eb
         state["errors"] = list(pending.values())
         state["last_error"] = next(iter(pending.values()), None)
         if not pending and not state.get("overflow") and execution == "ran" and state["patches"]:
@@ -156,14 +152,11 @@ def assess(state, key, cmd, scan, code, failed, repeated, read, check, count, ra
         state["verification"] = "本次成功，原失败待复测"
     state["verified"] = bool(verified)
     state["ran_tests"] = bool(verified and execution == "ran")
-<<<<<<< HEAD
     if execution == "ran" or (check and diagnostics.TEST_COMMAND.search(cmd)
                               and execution not in ("cached", "empty")):
         total = diagnostics.executed_count(scan)
         if total is not None:
             state["executed"] = state.get("executed", 0) + total
-=======
->>>>>>> 015f5f0ed79ddd4abc4cf4da82371d2470b016eb
     if improved or verified:
         state["stalled"] = 0
         state["idle"] = 0
