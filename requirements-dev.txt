@@ -1,2 +1,0 @@
-PyYAML>=6.0,<7
-tiktoken>=0.8,<1
