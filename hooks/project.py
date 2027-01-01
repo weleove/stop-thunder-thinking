@@ -135,15 +135,15 @@ def hints(cwd, db=None, project=None, files=None):
     if files is None:
         files, _, _ = inspect(cwd, limit=200, seconds=.018)
     # Root markers still count when a large unrelated directory exhausts the sample.
-    relevant = [(p, s) for p, s in files if toolchains.build_file(p) or
-                p.lower().endswith(toolchains.JAVA + toolchains.NATIVE + (".cs",))]
+    relevant = [(p, s) for p, s in files if toolchains.build_file(p) or toolchains.family(p)
+                or p.lower().endswith((".cs", ".kts", "package.json", "pyproject.toml", "pytest.ini"))]
     seen = {p.lower() for p, _ in relevant}
     for marker in ("pom.xml", "build.gradle", "build.gradle.kts", "gradlew.bat", "CMakeLists.txt", "Makefile", "build.ninja"):
         if marker.lower() not in seen:
             hit = safe(cwd, marker)
             if hit:
                 relevant.append((marker, stamp(hit[1])))
-    version = digest("2.1", marks, relevant)
+    version = digest("3.0", marks, relevant)
     if db is not None:
         row = db.execute("SELECT version,hints FROM projects WHERE id=?", (project,)).fetchone()
         if row and row[0] == version:

@@ -166,10 +166,10 @@ def diagnose(root, log, db, limit=2400, build_dir="build"):
         report["definitions"] = refs["symbols"]
         if refs["partial"]:
             report["notes"].append("符号查找不完整。")
-    if path.lower().endswith((".java", ".kt") + toolchains.NATIVE):
+    if toolchains.family(path):
         try:
             analysis = impact.analyze(root, path, build_dir, db, snapshot=snapshot)
-            for key in ("module", "affected", "dependents", "targets", "linked_targets", "commands",
+            for key in ("family", "module", "dependencies", "affected", "test_files", "dependents", "targets", "linked_targets", "commands",
                         "regression_commands", "gtest_filter", "partial"):
                 if key in analysis:
                     report[key] = analysis[key]

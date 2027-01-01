@@ -4,6 +4,16 @@ import re
 JAVA = (".java", ".kt", ".kts")
 HEADERS = (".h", ".hh", ".hpp", ".hxx", ".ipp", ".inl", ".tpp")
 NATIVE = HEADERS + (".c", ".cc", ".cpp", ".cxx", ".c++", ".ixx")
+WEB = (".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs")
+FAMILIES = {"JVM": (".java", ".kt"), "C/C++": NATIVE, "Python": (".py",),
+            "JS/TS": WEB, "Go": (".go",), "Rust": (".rs",)}
+
+
+def family(path):
+    lower = path.lower()
+    return next((key for key, suffixes in FAMILIES.items() if lower.endswith(suffixes)), None)
+
+
 BUILD = {
     "pom.xml": "Maven", "mvnw": "Maven", "mvnw.cmd": "Maven",
     "gradlew": "Gradle", "gradlew.bat": "Gradle", "build.gradle": "Gradle",
@@ -13,12 +23,29 @@ BUILD = {
 }
 MSBUILD = (".sln", ".slnx", ".vcxproj", ".csproj")
 FRAMEWORKS = {
+    "pytest": re.compile(r"(?m)^\s*(?:(?:from|import)\s+pytest\b|\[tool\.pytest\b|@pytest\.)"),
+    "unittest": re.compile(r"(?m)^\s*(?:(?:from|import)\s+unittest\b|class\s+\w+\(unittest\.TestCase)"),
+    "Vitest": re.compile(r"""['"]vitest['"]"""),
+    "Jest": re.compile(r"""['"](?:jest|@jest/globals)['"]|\bjest\."""),
     "JUnit": re.compile(r"\bjunit(?:\b|\d)|useJUnitPlatform\s*\(", re.I),
     "TestNG": re.compile(r"\btestng\b|useTestNG\s*\(", re.I),
     "CTest": re.compile(r"\b(?:enable_testing|add_test|gtest_discover_tests|gtest_add_tests)\s*\(|include\s*\(\s*CTest\b", re.I),
     "GoogleTest": re.compile(r"\b(?:googletest|gtest\w*|gmock\w*)\b|\bTEST(?:_F|_P)?\s*\(", re.I),
 }
 TEST_FILE = re.compile(r"(?:^|/)(?:tests?/|test[^/]*\.|[^/]*(?:tests?|spec|_it)\.)", re.I)
+
+
+def frameworks(path, text):
+    labels = {"Python": ("pytest", "unittest"), "JS/TS": ("Vitest", "Jest"),
+              "JVM": ("JUnit", "TestNG"), "C/C++": ("CTest", "GoogleTest"),
+              "Go": (), "Rust": ()}
+    if path.endswith("package.json"):
+        allowed = labels["JS/TS"]
+    elif path.endswith("pyproject.toml"):
+        allowed = labels["Python"]
+    else:
+        allowed = labels.get(family(path), FRAMEWORKS)
+    return [name for name in allowed if FRAMEWORKS[name].search(text)]
 
 
 def build_file(name):
@@ -65,11 +92,12 @@ def detect(paths, sample, cached=None):
             builds.add("Node")
         elif name == "pytest.ini":
             tests.add("pytest")
-        if build_file(name) or (lower.endswith(JAVA + NATIVE) and TEST_FILE.search(lower)):
+        if (build_file(name) or name in ("package.json", "pyproject.toml")
+                or (family(lower) and TEST_FILE.search(lower))):
             labels = cached(path) if cached else None
             if labels is None:
                 body = sample(path)
-                labels = [label for label, pattern in FRAMEWORKS.items() if pattern.search(body)]
+                labels = frameworks(path, body)
             tests.update(label for label in labels if label in FRAMEWORKS)
     tips = []
     if "Maven" in builds:
@@ -86,6 +114,14 @@ def detect(paths, sample, cached=None):
         tips.append("GoogleTest 用 --gtest_filter 选原用例")
     if not tips and languages & {"Java", "Kotlin", "C/C++"}:
         tips.append("先核对所属模块、引用和相关测试，按影响范围验证")
+    if "Python" in languages:
+        tips.append("Python 先查导入方和对应测试文件")
+    if languages & {"JavaScript", "TypeScript"}:
+        tips.append("JS/TS 沿导入和再导出查找受影响测试")
+    if "Go" in languages:
+        tips.append("Go 按包复测，核对是否命中缓存")
+    if "Rust" in languages:
+        tips.append("Rust 先核对所属 crate 和集成测试")
     return dict(languages=sorted(languages), build=sorted(builds), tests=sorted(tests), advice=tips)
 
 

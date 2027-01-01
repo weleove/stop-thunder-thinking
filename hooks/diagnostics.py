@@ -29,7 +29,8 @@ def preview(cmd):
 
 
 DIAGNOSTIC = re.compile(
-    r"(?im)(?:\.(?:java|kt|kts|c|cc|cpp|cxx|h|hh|hpp|hxx)(?::(?:\d+(?::\d+)?:\s*(?:fatal )?(?:error|错误)|\[\d+,\d+\])"
+    r"(?im)(?:\b(?:error TS\d{3,5}|error\[E\d{4}\])|^FAIL[ \t]+\S|^test result: FAILED\.)|"
+    r"(?:\.(?:java|kt|kts|c|cc|cpp|cxx|h|hh|hpp|hxx)(?::(?:\d+(?::\d+)?:\s*(?:fatal )?(?:error|错误)|\[\d+,\d+\])"
     r"|\(\d+(?:,\d+)?\)\s*:\s*(?:fatal )?(?:error|错误))"
     r"|\b(?:fatal )?(?:error|错误)\s+(?:C|LNK|MSB)\d{4,5}\b|\bLNK(?:1|2)\d{3}\b|undefined reference to|"
     r"unresolved external symbol|duplicate symbol|multiple definition of|ld(?:\.lld)?: (?:error:|cannot find)|"
@@ -78,6 +79,8 @@ PASSED = re.compile(r"(?i)\b[1-9]\d* passed\b|\[\s*PASSED\s*\]\s*[1-9]\d* tests?
 PY_ERRORS = re.compile(r"(?im)^(?:[=\s]+)?(?:\d+\s+\w+,\s*)*\b[1-9]\d* errors?\b(?=,| in |$)")
 GO_CACHE = re.compile(r"(?m)^ok\s+\S+\s+\(cached\)")
 GO_RAN = re.compile(r"(?m)^ok\s+\S+\s+\d+(?:\.\d+)?s\s*$")
+CARGO_SUMMARY = re.compile(r"(?m)^test result: (?:ok|FAILED)\. (\d+) passed; (\d+) failed;")
+JS_SUMMARY = re.compile(r"(?im)^[ \t]*Tests(?:[ \t]*:|[ \t]+)[ \t]*(\d+ (?:passed|failed|skipped|todo|pending)\b[^\r\n]*)")
 TEST_COMMAND = re.compile(
     r"(?i)(?:^|[\s\\/:])(?:pytest|unittest|ctest|vitest|jest|test[\w:-]*|integrationTest|verify)"
     r"(?:\.exe)?(?=\s|$)|--gtest_filter=")
@@ -91,6 +94,12 @@ def ctest_skips(scan):
 
 def executed_count(scan):
     """Best available test total for a single report, without adding suite subtotals twice."""
+    cargo = CARGO_SUMMARY.findall(scan)
+    if cargo:
+        return sum(int(passed) + int(failed) for passed, failed in cargo)
+    js = JS_SUMMARY.search(scan)
+    if js:
+        return sum(int(n) for n in re.findall(r"(\d+) (?:passed|failed)\b", js[1], re.I))
     summary = PY_SUMMARY.search(scan)
     if summary:
         return max(0, int(summary[1]) - int(summary[2] or 0))
@@ -117,6 +126,11 @@ def executed_count(scan):
 
 def execution(scan, ran):
     """Separate command success from evidence that a test actually ran."""
+    if CARGO_SUMMARY.search(scan):
+        return "ran" if executed_count(scan) else "empty"
+    js = JS_SUMMARY.search(scan)
+    if js:
+        return "ran" if executed_count(scan) else "empty"
     summary = PY_SUMMARY.search(scan)
     if summary:
         return "ran" if int(summary[1]) > int(summary[2] or 0) else "empty"

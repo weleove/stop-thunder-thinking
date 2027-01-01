@@ -25,7 +25,7 @@ def dispatch(request, folder, connection=None):
     if name == "initialize":
         version = params.get("protocolVersion", "2025-06-18")
         return {"protocolVersion": version, "capabilities": {"tools": {}},
-                "serverInfo": {"name": "stop-thunder-local", "version": "2.4.0"}}
+                "serverInfo": {"name": "stop-thunder-local", "version": "3.0.0"}}
     if name == "ping":
         return {}
     if name == "tools/list":
