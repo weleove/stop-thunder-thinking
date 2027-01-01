@@ -19,6 +19,7 @@ FILES = ("plugin.json", ".codex-plugin/plugin.json", "assets/bolt.svg",
          "hooks/hooks.json", "hooks/guard.py", "hooks/policy.py", "hooks/project.py",
          "hooks/toolchains.py", "hooks/impact.py", "hooks/diagnostics.py",
          "hooks/dependency.py", "hooks/buildinfo.py", "hooks/lifecycle.py",
+         "hooks/imports.py", "hooks/behavior.py", "hooks/briefing.py",
          "hooks/worker.py", "runtime_probe.py", "thunder.py", "install.py", "skills/fast-fix/SKILL.md")
 
 

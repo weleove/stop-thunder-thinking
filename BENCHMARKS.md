@@ -1,5 +1,13 @@
 # 止雷提速测试记录
 
+## 3.0.0
+
+Windows、Python 3.13.5，运行 `python -B -m unittest discover -s tests`，124 项通过。新增的 15 项覆盖自动上下文、短追问、跨目录错误位置、手动策略、停滞与恢复、缓存失效、Python 包、JS/TS 循环引用、Go 包、Rust 模块和多语言批量输入。新增语言使用临时源码和模拟的工具输出，未运行外部项目的构建脚本或模型请求。
+
+运行 `python -B benchmark.py --impact`，300 份 Java 源文件的同一查询各测 5 次。无缓存时中位数为 317.64 ms，预热后为 11.62 ms。改动一份文件后重新解析 1 份，复用 299 份。四种模式的离线命令回放均保留了全部 8 次检查。此组数据只测本地样例，无法推断真实任务耗时或 Token 节省比例。
+
+构建脚本逐项核对压缩包内的 26 个文件。解压到临时目录后，在隔离的 CODEX_HOME 下检查 `doctor --offline`、`impact`、`diagnose` 以及任务提交、连续空搜和统计回放。包内 Python 脚本另按 Python 3.9 语法解析。未在 Python 3.9 解释器或用户当前桌面会话中实测。
+
 ## 2.4.0 含 2.3 修复
 
 在 Windows、Python 3.13.5、Codex CLI 0.180.0-alpha.5.1 下运行 `python -B -m unittest discover -s tests`，109 项通过。使用 `python -B build.py` 校验压缩包中全部 23 个文件，另以 Python 3.9 语法解析源码。没有在 Python 3.9 解释器上实际运行。

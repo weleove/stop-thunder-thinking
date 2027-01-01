@@ -6,6 +6,7 @@ import re
 
 import buildinfo
 import dependency
+import imports
 import project
 import toolchains
 
@@ -233,6 +234,61 @@ def native(paths, docs, report, build_dir, reverse):
         report["notes"].append("核对测试二进制后使用 --gtest_filter。参数化用例先列出实际名称。")
 
 
+def modules(family, paths, docs, report, reverse):
+    focus = set(paths)
+    affected = reachable(paths, reverse)
+    dependencies = {src for src, clients in reverse.items() if clients & focus} - focus
+    tests = sorted(p for p in affected if imports.TEST.search("/"+p))
+    report.update(dependencies=sorted(dependencies)[:40], affected=sorted(affected-focus)[:40],
+                  test_files=tests[:40], partial=max(len(dependencies), len(affected-focus), len(tests)) > 40)
+    manifests = {pp.dirname(p): p for p in docs if pp.basename(p) in imports.MANIFESTS[family]}
+    commands = report["commands"]
+    # Paths become individual argv items only. Never interpolate script contents.
+    valid = [p for p in tests[:40] if MODULE.fullmatch(p)]
+    if len(valid) != len(tests):
+        report["partial"] = True
+    if family == "Python":
+        labels = {label for p in valid for label in docs.facts[p].get("frameworks", [])}
+        runner = "unittest" if labels == {"unittest"} else "pytest"
+        if valid:
+            commands.append(["python", "-m", runner, *valid])
+        if runner == "pytest" and valid and "pytest" not in labels:
+            report["notes"].append("按 pytest 文件命名推测，请确认测试工具和导入路径。")
+    elif family == "JS/TS":
+        batches = defaultdict(list)
+        for p in valid:
+            manifest = manifests.get(owner(p, manifests))
+            labels = set(docs.facts[p].get("frameworks", []))
+            if not labels and manifest:
+                labels = {label for label in ("Vitest", "Jest") if toolchains.FRAMEWORKS[label].search(docs[manifest])}
+            if "Vitest" in labels:
+                batches["vitest", "run"].append(p)
+            elif "Jest" in labels:
+                batches["jest", "--runTestsByPath"].append(p)
+            else:
+                report["notes"] = ["未确定 JS 测试工具，请用项目已有测试入口筛选候选文件。"]
+        commands.extend([*runner, *batch] for runner, batch in batches.items())
+    elif family == "Go":
+        folders = sorted({pp.dirname(p) for p in affected})
+        for folder in folders[:40]:
+            if folder and not MODULE.fullmatch(folder):
+                report["partial"] = True
+                continue
+            module = owner(pp.join(folder, "file"), manifests)
+            if module:
+                rel = pp.relpath(folder, module)
+                commands.append(["go", "-C", module, "test", "-count=1", "./"+rel if rel != "." else "."])
+                continue
+            commands.append(["go", "test", "-count=1", "./"+folder if folder else "."])
+        report["partial"] |= len(folders) > 40
+    elif family == "Rust":
+        for folder in sorted({owner(p, manifests) for p in affected}):
+            if folder not in manifests or (folder and not MODULE.fullmatch(folder)):
+                continue
+            manifest = ["--manifest-path", manifests[folder]] if folder else []
+            commands.append(["cargo", "test", *manifest])
+
+
 def analyze(root, file=None, build_dir="build", db=None, snapshot=None):
     if not file:
         paths, _, complete = project.inspect(root, limit=6000, seconds=2)
@@ -243,8 +299,8 @@ def analyze(root, file=None, build_dir="build", db=None, snapshot=None):
     focus = {}
     for item in files:
         hit = project.safe(root, item)
-        if not hit or not item.lower().endswith((".java", ".kt") + toolchains.NATIVE):
-            raise ValueError("请选择项目内普通 Java、Kotlin 或 C/C++ 源文件或头文件")
+        if not hit or not toolchains.family(item):
+            raise ValueError("请选择项目内 Java、Kotlin、C/C++、Python、JS/TS、Go 或 Rust 源文件")
         focus[pp.normpath(item.replace("\\", "/"))] = project.stamp(hit[1])
     if snapshot is None:
         snapshot = project.inspect(root, limit=6000, seconds=2, focus=focus)
@@ -258,7 +314,7 @@ def analyze(root, file=None, build_dir="build", db=None, snapshot=None):
         for path in focus:
             parent = pp.dirname(path)
             for _ in range(48):
-                for name in CONFIG + ("CMakeLists.txt",):
+                for name in CONFIG + ("CMakeLists.txt",) + imports.MANIFESTS.get(toolchains.family(path), ()):
                     candidate = pp.join(parent, name)
                     if candidate not in entries:
                         hit = project.safe(root, candidate)
@@ -276,16 +332,20 @@ def analyze(root, file=None, build_dir="build", db=None, snapshot=None):
         raise ValueError("指定文件超出读取预算或不可读，请缩小 --root")
     configs = {pp.dirname(p): p for p in docs if pp.basename(p) in CONFIG}
     reverse = dependency.reverse_edges(docs.facts, lambda path: owner(path, configs))
+    imports.connect(docs, reverse)
     groups = defaultdict(list)
     for path in focus:
-        groups[owner(path, configs) if path.lower().endswith((".java", ".kt")) else None].append(path)
+        family = toolchains.family(path)
+        groups[family, owner(path, configs) if family == "JVM" else None].append(path)
     reports = []
-    for module, selected in groups.items():
-        item = dict(files=selected, commands=[], regression_commands=[], notes=[], partial=False)
-        if module is None:
+    for (family, _), selected in groups.items():
+        item = dict(family=family, files=selected, commands=[], regression_commands=[], notes=[], partial=False)
+        if family == "C/C++":
             native(selected, docs, item, build_dir, reverse)
-        else:
+        elif family == "JVM":
             java(root, selected, docs, item, configs, reverse)
+        else:
+            modules(family, selected, docs, item, reverse)
         reports.append(item)
     if len(reports) == 1:
         report = reports[0]

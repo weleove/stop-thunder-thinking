@@ -74,7 +74,8 @@ def previous(db, session):
 def remember(db, key, state, now, create=False):
     if "session" not in state or state["mode"] == "观察" or state.get("passive"):
         return
-    brief = {k: state[k] for k in ("tier", "mode", "task", "pending", "overflow", "late") if k in state}
+    brief = {k: state[k] for k in ("tier", "mode", "task", "pending", "overflow", "late",
+                                  "signal", "anchor") if k in state}
     values = (now, key, json.dumps(brief), state["session"])
     if create:
         db.execute("INSERT OR REPLACE INTO sessions(at,owner,body,id) VALUES(?,?,?,?)", values)
@@ -176,5 +177,7 @@ def amend(db, key, state, seen_at):
             pending.setdefault(check, state["pending"][check])
         else:
             latest["overflow"] = True
+        if state.get("anchor", [None])[-1] == check and pending.get(check) == state["pending"][check]:
+            latest.setdefault("anchor", state["anchor"])
         latest.update(phase="验证", verification="原失败待复测")
     db.execute("UPDATE turns SET body=? WHERE id=?", (json.dumps(latest), row[0]))

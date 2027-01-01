@@ -1,4 +1,4 @@
-# 止雷提速 · Stop Thunder Thinking 2.4
+# 止雷提速 · Stop Thunder Thinking 3.0
 
 用于 Windows 本地 Codex 的第三方模型工作流插件。它按任务难度调整探索预算，识别重复读取和相同失败，帮助模型更早做有意义的验证。
 
@@ -12,7 +12,18 @@
 
 [完整使用说明](plugins/stop-thunder-thinking/README.md) · [验证结果与复测方法](BENCHMARKS.md)
 
-## v2.4 运行诊断和连续对话
+## v3.0 从报错到复测
+
+例如提交「[统计] 修复 src/auth.py:42 的登录报错」，插件会检查项目内的文件和引用关系，给出附近声明的行号、受影响文件数和候选测试数。下一轮发「继续」，仍待复测的报错可以重新关联到当前源码。提示中不插入源码、日志原文或项目脚本。
+
+| 新能力 | 何时生效 |
+| --- | --- |
+| 智能行为检测 | 识别连续空搜、反复查询、重复失败、改后同错、多次修改未检查，以及连续命中缓存或跳过测试。用 `[统计]` 查看。 |
+| 自动上下文整合 | 编程任务提到文件、失败检查给出位置或短追问沿用报错时，组合项目提示、行号、引用范围和复测状态。 |
+| 多语言依赖分析 | `impact` 和 `diagnose` 新增 Python、JS/TS、Go、Rust，保留 Java、Kotlin、C/C++。可一次传入多种语言的改动文件。 |
+| 自适应策略 | 默认模式遇到停滞时提前提醒，取得有效进展后恢复。手动档位优先，提醒不会中止验证或切换模型。 |
+
+## 运行诊断和连续对话
 
 推荐使用 `Install-Auto.cmd`。它会实测 Python 启动时间和常驻往返时间，并在隔离的 Codex 中检查服务是否可用。常驻模式下，异步钩子会接管未送达的命令后事件。主机拒绝访问时自动安装轻量版。
 
@@ -36,6 +47,7 @@ python -I -S -B -X utf8 .\plugins\stop-thunder-thinking\thunder.py doctor
 ```powershell
 $tool = "D:\tools\stop-thunder-thinking\thunder.py"
 python -I -S -B -X utf8 $tool diagnose build.log
+python -I -S -B -X utf8 $tool impact src/auth.py web/src/login.ts
 python -I -S -B -X utf8 $tool impact src/sum.cpp include/sum.hpp --build-dir out
 python -I -S -B -X utf8 $tool context src/sum.cpp 42 --delta
 ```
@@ -47,10 +59,14 @@ python -I -S -B -X utf8 $tool context src/sum.cpp 42 --delta
 
 ## 按工程选择验证范围
 
-在 Java、Kotlin 和 C/C++ 项目中，提交编程任务时会收到适用于当前构建工具和测试框架的建议。可直接提问「修复这个编译错误，先找出受影响的模块或目标，再跑相关测试」。原有快修、深查和统计标签仍可使用。
+提交编程任务时会收到适用于当前构建工具和测试框架的建议。可直接提问「修复这个编译错误，先找出受影响的模块或目标，再跑相关测试」。原有快修、深查和统计标签仍可使用。
 
 | 项目 | 可识别的工具 | 按文件分析的内容 |
 | --- | --- | --- |
+| Python | pytest、unittest | 本地导入、相对导入、包入口、受影响测试文件 |
+| JavaScript / TypeScript | Jest、Vitest | 相对导入、再导出、require、目录入口和跨 JS/TS 引用 |
+| Go | go.mod、go test | 同包源文件、模块内导入方和受影响包 |
+| Rust | Cargo | mod、use、crate 和集成测试入口 |
 | Java / Kotlin | Maven、Gradle、JUnit、TestNG | 包、导入、模块依赖、引用方、候选测试类 |
 | C / C++ | CMake、Make、Ninja、MSBuild、CTest、GoogleTest | 头文件引用链、构建目标、链接关系和测试筛选条件 |
 
@@ -81,6 +97,6 @@ python -B benchmark.py --tokens
 python -B build.py
 ```
 
-构建脚本检查两份插件清单、图标、钩子、技能元数据和压缩包内容。产物位于 `dist/stop-thunder-thinking-2.4.0.zip`。修改 `plugins/stop-thunder-thinking` 中的源码，重新打包后再安装，不直接编辑 Codex 缓存。
+构建脚本检查两份插件清单、图标、钩子、技能元数据和压缩包内容。产物位于 `dist/stop-thunder-thinking-3.0.0.zip`。修改 `plugins/stop-thunder-thinking` 中的源码，重新打包后再安装，不直接编辑 Codex 缓存。
 
 安装器通过本机 Codex 注册独立的本地市场。插件不要求提供 API 密钥，不会自动更改当前模型或绕过审批。使用 `thunder.py run` 会调用用户原有的 Codex 配置，可能产生供应商费用。

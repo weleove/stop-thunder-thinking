@@ -14,6 +14,9 @@ import project
 import policy
 import diagnostics
 import lifecycle
+import behavior
+import briefing
+import toolchains
 from project import digest
 
 TAG = re.compile(r"^\s*(?:\[(快修|深查|观察|关闭提速|统计|默认)\]|【(快修|深查|观察|关闭提速|统计|默认)】)")
@@ -40,7 +43,8 @@ def is_coding(prompt):
     if re.search(r"周报|会议纪要|出游|旅行计划|求职信|食谱|健身计划|宣传稿", prompt) and not re.search(
             r"代码|脚本|编译|接口|函数|前端|后端|单元测试|调试|修复|报错", prompt):
         return False
-    return bool(CODE.search(prompt)) or policy.classify(prompt) != "开发"
+    return (bool(CODE.search(prompt)) or policy.classify(prompt) != "开发" or
+            any(m[2] and toolchains.family(m[1]) for m in briefing.REFERENCE.finditer(prompt[:8192])))
 
 
 def options(prompt):
@@ -171,7 +175,7 @@ def before(state, key, cmd, now, cwd, worker=False):
             "permissionDecisionReason": f"止雷提速：45 秒内{reason}，跳过本次。复用已有内容或只查关键行，确需刷新可重读。"}}
 
 
-def after(state, key, cmd, response, now):
+def after(state, key, cmd, response, now, root=None, cwd=None, worker=False):
     output, code = result(response)
     scan = diagnostics.ANSI.sub("", output if len(output) <= 8192 else output[:4096] + "\n" + output[-4096:])
     no_match = code == 1 and re.match(r"^(?:rg|grep|git grep|findstr)\s", cmd, re.I) and not output.strip()
@@ -206,7 +210,7 @@ def after(state, key, cmd, response, now):
         if failed or not (read or check):
             state["cache"] = []
     prior_improvements = state["improved"]
-    extra = policy.assess(state, key, cmd, scan, code, failed, repeated, read, check, count, ran)
+    extra = policy.assess(state, key, cmd, scan, code, failed, repeated, read, check, count, ran, no_match)
     elapsed = max(0, int(now - state["start"]))
     if (check and (failed or state["verified"])) or (read and not failed and output.strip() and not repeated):
         state.setdefault("evidence_at", elapsed)
@@ -220,6 +224,15 @@ def after(state, key, cmd, response, now):
         state["streak"] = 1 if failed else 0
     if state["mode"] == "观察" or state.get("passive"):
         return
+    anchor = state.get("anchor")
+    if anchor and anchor[-1] not in state.get("pending", {}):
+        state.pop("anchor")
+    if check and failed and key in state.get("pending", {}) and state["project"] == digest(os.path.normcase(root or "")):
+        location = briefing.remember_failure(state, key, root, cwd, scan)
+        if location:
+            if not worker and "location" not in state["sent"] and state["tips"] < 4:
+                location = briefing.describe(root, "", state["anchor"], current=True) or location
+            extra.append((True, "location", location))
     reads, calls, seconds = state["limit"]
     # Send at most one targeted suggestion per result and four per turn.
     missing = re.search(r"commandnotfoundexception|command not found|not recognized as|无法将.{0,80}识别为", scan, re.I)
@@ -243,6 +256,10 @@ def after(state, key, cmd, response, now):
         (now - state["start"] >= seconds, "time", "本轮已用约 %d 分钟。核对验收条件，优先完成一个可验证结果。若受阻，明确阻塞证据和下一步。" % ((now - state["start"]) / 60)),
         (state["shells"] >= calls, "budget", "本轮已有 %d 次命令。对照目标检查剩余差距，合并独立查询，保留必要的回归验证。" % state["shells"])
     ]
+    return suggest(state, tips)
+
+
+def suggest(state, tips):
     if state["tips"] < 4:
         for ready, name, tip in tips:
             if ready and name not in state["sent"]:
@@ -256,7 +273,7 @@ def process(state, event, now):
     if kind == "Stop":
         if state["stats"] or state["mode"] == "观察":
             engine = state.get("engine", "command")
-            extra = f" · 模式 {engine}"
+            extra = f" · 模式 {engine}" + behavior.summary(state)
             if "executed" in state:
                 extra += f" · 实测用例 {state['executed']}"
             if state.get("inflight") or state.get("incomplete"):
@@ -294,6 +311,9 @@ def process(state, event, now):
         state.setdefault("patch_at", max(0, int(now - state["start"])))
         state.update(patches=state["patches"] + 1, reads=0, streak=0, series=[], recent=[], skipped=[],
                      queries=[], cache=[], retry=None, verification="改后待检查", last_error=None, phase="修改", idle=0)
+        tip = behavior.patch(state)
+        if tip:
+            return suggest(state, [tip])
         return
     if tool != "Bash":
         return
@@ -319,7 +339,7 @@ def process(state, event, now):
         return before(state, key, cmd, now, cwd, bool(event.get("_worker")))
     if kind == "PostToolUse":
         state["_check_key"] = key
-        return after(state, key, cmd, event.get("tool_response"), now)
+        return after(state, key, cmd, event.get("tool_response"), now, event.get("cwd"), cwd, event.get("_worker"))
 
 
 def start(event, now, db, key):
@@ -360,9 +380,14 @@ def start(event, now, db, key):
             db.execute("DELETE FROM turns WHERE id=?", (key,))
             return
     prior = history = None
+    signal = prior_turn.get("signal") if follow and mode == "默认" and not explicit_mode else None
+    anchor = prior_turn.get("anchor") if follow else None
+    if anchor and anchor[-1] not in prior_turn.get("pending", {}):
+        anchor = None
     out = None
     if coding and mode != "观察":
         info = project.hints(cwd, db, project_id)
+        info += briefing.describe(cwd, clean, anchor)
         for (name,) in db.execute("SELECT tool FROM missing WHERE project=? AND at>? ORDER BY at DESC LIMIT 3",
                                   (tool_scope, now - 3600)):
             if name in ALTERNATIVES:
@@ -377,9 +402,10 @@ def start(event, now, db, key):
             info += " 沿用本会话上一项任务。"
             if prior_turn.get("pending"):
                 info += f" 前轮有 {len(prior_turn['pending'])} 项原失败待复测。"
+            if signal in behavior.TIPS:
+                info += f" 前轮出现{signal}。" + behavior.TIPS[signal]
         if prior_turn.get("late"):
             info += f" 前轮有 {prior_turn['late']} 条迟到结果，仍有 {len(prior_turn.get('pending', {}))} 项待复测。"
-        out = context("UserPromptSubmit", advice(mode, strategy, info, history))
     body = initial(now, mode, stats, strategy, project_id, task, history)
     body.update(tool_scope=tool_scope, session=session, passive=not coding,
                 engine=event.get("_engine", lifecycle.RUNTIME.get("engine", "command")))
@@ -389,8 +415,14 @@ def start(event, now, db, key):
     if follow:
         body["pending"] = prior_turn.get("pending", {})
         body["overflow"] = prior_turn.get("overflow", False)
+        if anchor:
+            body["anchor"] = anchor
+        if signal in behavior.TIPS:
+            behavior.activate(body, signal)
     if prior and history and ":" in prior[1]:
         body.setdefault("pending", {})[prior[1].split(":")[0]] = history
+    if coding and mode != "观察":
+        out = context("UserPromptSubmit", advice(mode, body, info, history))
     lifecycle.remember(db, key, body, now, create=True)
     db.execute("DELETE FROM missing WHERE at<=?", (now - 3600,))
     db.execute("DELETE FROM turns WHERE at < ?", (now - 86400,))

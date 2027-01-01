@@ -2,6 +2,7 @@
 import os
 import re
 import diagnostics
+import behavior
 from project import digest, safe, stamp
 
 # read checkpoint, shell checkpoint, time checkpoint, requested reasoning level
@@ -79,7 +80,8 @@ def is_check(cmd):
         return False
     if "|" in cmd and "|" in re.sub(r"'[^']*'|\"[^\"]*\"", "", cmd):
         return False
-    return bool(PYTHON.match(cmd) or CHECK.match(cmd) or diagnostics.TOOL.match(cmd)) and not diagnostics.preview(cmd)
+    return bool(PYTHON.match(cmd) or CHECK.match(cmd) or diagnostics.TOOL.match(cmd)
+                or re.match(r"^go\s+-C\s+\S+\s+test\b", cmd)) and not diagnostics.preview(cmd)
 
 
 def problem(scan):
@@ -90,7 +92,7 @@ def problem(scan):
     return digest(re.sub(r"\b(?:\d+(?:\.\d+)?(?:ms|s)?|0x[\da-f]+)\b", "#", message.strip()))
 
 
-def assess(state, key, cmd, scan, code, failed, repeated, read, check, count, ran):
+def assess(state, key, cmd, scan, code, failed, repeated, read, check, count, ran, no_match=False):
     """Track evidence, recurring failures, comparable test counts and progress after edits."""
     term = query_key(cmd)
     same_query = False
@@ -160,10 +162,6 @@ def assess(state, key, cmd, scan, code, failed, repeated, read, check, count, ra
     if improved or verified:
         state["stalled"] = 0
         state["idle"] = 0
-        if state["tier"] == "复杂" and not repeated and state["mode"] == "默认":
-            state["limit"][1] = min(60, state["limit"][1] + 5)
-        if improved and state["mode"] == "默认":
-            state["limit"][0] = min(12, state["limit"][0] + 1)
     elif (repeated or same_query or repeat_failure) and not improved:
         state["idle"] += 1
     else:
@@ -171,15 +169,20 @@ def assess(state, key, cmd, scan, code, failed, repeated, read, check, count, ra
     if read:
         state["lookups"] = state.get("lookups", 0) + 1
         state["repeat_lookups"] = state.get("repeat_lookups", 0) + int(repeated)
-    if state["idle"] == 2 and (read or repeat_failure) and state["mode"] == "默认":
-        state["limit"][0] = max(2, state["limit"][0] - 1)
-        state["limit"][1] = min(state["limit"][1], state["shells"] + 3)
+    test = check and diagnostics.TEST_COMMAND.search(cmd)
+    tip = behavior.assess(state, key, no_match, read, check, failed, execution, improved, repeat_failure, test)
+    if state["mode"] == "默认" and not state.get("signal") and not state.get("passive"):
+        if state["tier"] == "复杂" and not repeated and (improved or (verified and (not test or execution == "ran"))):
+            state["limit"][1] = min(60, state["limit"][1] + 5)
+        if improved:
+            state["limit"][0] = min(12, state["limit"][0] + 1)
     return [
         (verified and bool(pending), "pending", "本次检查成功，仍有原失败未复测。优先复跑原命令。"),
         (state.get("phase") == "收尾" and read and repeated, "finish",
          "改后已有测试通过。核对验收条件和必要回归，已覆盖时结束重复探索。"),
         (improved, "improved", "同一检查的失败数下降。保留有效改动，只定位剩余失败，再复跑原用例。"),
+        (same_query and not no_match, "query", "已反复搜索同一目标。根据命中点检查定义和直接调用关系，避免换命令重复搜索。"),
+        *([tip] if tip else []),
         (repeat_failure and not improved, "again", "相同操作重复出现相同错误。核对修改是否命中执行路径，换一个可区分原因的实验。"),
-        (same_query, "query", "已反复搜索同一目标。根据命中点检查定义和直接调用关系，避免换命令重复搜索。"),
         (state["idle"] >= 3, "idle", "最近多次操作没有新增证据。明确已排除的假设，先复现或检查最小验收条件。")
     ]
