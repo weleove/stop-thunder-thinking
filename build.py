@@ -1,4 +1,4 @@
-"""Validate the two manifests and pack one self-contained local plugin."""
+"""Validate the repository marketplace and pack one self-contained local plugin."""
 import json
 from pathlib import Path
 import re
@@ -13,6 +13,15 @@ ROOT = Path(__file__).resolve().parent
 PLUGIN = ROOT / "plugins/stop-thunder-thinking"
 INSTALL = runpy.run_path(str(PLUGIN / "install.py"))
 FILES = (*INSTALL["FILES"], "README.md", "Install.cmd", "Install-Lite.cmd", "Install-Auto.cmd", "Uninstall.cmd")
+
+
+def verify_marketplace():
+    market = json.loads((ROOT / ".agents/plugins/marketplace.json").read_text(encoding="utf-8"))
+    entry, = market["plugins"]
+    assert entry["name"] + "@" + market["name"] == INSTALL["REPO_SELECTOR"]
+    assert market["name"] != INSTALL["MARKET"]
+    assert entry["source"] == {"source": "local", "path": "./" + PLUGIN.relative_to(ROOT).as_posix()}
+    assert entry["policy"]["installation"] == "AVAILABLE"
 
 
 def verify(read):
@@ -54,6 +63,7 @@ def verify(read):
 
 
 if __name__ == "__main__":
+    verify_marketplace()
     verify(lambda name: (PLUGIN / name).read_bytes())
     version = json.loads((PLUGIN / "plugin.json").read_bytes())["version"]
     output = ROOT / "dist" / (PLUGIN.name + "-" + version + ".zip")

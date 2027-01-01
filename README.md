@@ -4,9 +4,27 @@
 
 ## 快速开始
 
-1. [下载源码 ZIP](https://github.com/weleove/stop-thunder-thinking/archive/refs/heads/master.zip) 并完整解压。需要 Python 3.9+ 和支持本地插件、Hooks 的 Codex。
-2. 打开 `plugins/stop-thunder-thinking`，双击 `Install-Auto.cmd` 实测常驻服务，连接失败自动安装轻量版。需要完整的命令前去重时选 `Install.cmd`。
-3. 完全退出并重启 Codex，在设置中审阅并信任止雷提速的 Hooks，新建本地会话。
+需要支持插件市场和 Hooks 的 Codex，且 Windows 上的 `python` 命令可运行 Python 3.9 或更高版本。
+
+1. 打开 Codex 的「插件」→「添加插件市场」，粘贴下面的仓库链接并确认。
+
+   ```text
+   https://github.com/weleove/stop-thunder-thinking
+   ```
+
+2. 在新市场中找到「止雷提速」，点击「安装」并确认已启用。
+3. 在「设置 → Hooks」中审阅来源为 `stop-thunder-thinking@stop-thunder` 的钩子，确认信任后新建本地会话。若未显示，完全退出并重启 Codex。
+
+市场安装使用完整模式，无需下载 ZIP 或运行安装脚本。若已通过脚本安装，请先停用旧版，避免钩子重复执行。
+
+也可以用命令行完成前两步。
+
+```powershell
+codex plugin marketplace add https://github.com/weleove/stop-thunder-thinking
+codex plugin add stop-thunder-thinking@stop-thunder
+```
+
+在新会话中试用以下任务。
 
 > [快修][统计] 修复登录测试失败，从首个报错开始，先验证原失败用例，再检查相关回归。
 
@@ -25,7 +43,7 @@
 
 ## 运行诊断和连续对话
 
-推荐使用 `Install-Auto.cmd`。它会实测 Python 启动时间和常驻往返时间，并在隔离的 Codex 中检查服务是否可用。常驻模式下，异步钩子会接管未送达的命令后事件。主机拒绝访问时自动安装轻量版。
+需要自动选择常驻或轻量模式时，可改用脚本安装。[下载源码 ZIP](https://github.com/weleove/stop-thunder-thinking/archive/refs/heads/master.zip) 并完整解压，打开 `plugins/stop-thunder-thinking`，双击 `Install-Auto.cmd`。它会实测 Python 启动时间和常驻往返时间，并在隔离的 Codex 中检查服务是否可用。主机拒绝访问时自动安装轻量版。安装后重启 Codex，审阅本地市场 `stop-thunder-local` 的 Hooks。
 
 ```powershell
 python -I -S -B -X utf8 .\plugins\stop-thunder-thinking\thunder.py doctor
@@ -97,6 +115,6 @@ python -B benchmark.py --tokens
 python -B build.py
 ```
 
-构建脚本检查两份插件清单、图标、钩子、技能元数据和压缩包内容。产物位于 `dist/stop-thunder-thinking-3.0.0.zip`。修改 `plugins/stop-thunder-thinking` 中的源码，重新打包后再安装，不直接编辑 Codex 缓存。
+构建脚本检查市场清单、两份插件清单、图标、钩子、技能元数据和压缩包内容。产物位于 `dist/stop-thunder-thinking-3.0.0.zip`。发布 GitHub 市场时，请将仓库根目录下的 `.agents/plugins/marketplace.json` 和完整的 `plugins/stop-thunder-thinking/` 一起提交到默认分支，包含隐藏的 `.codex-plugin/` 目录。市场直接读取仓库，无需上传构建产物。
 
 安装器通过本机 Codex 注册独立的本地市场。插件不要求提供 API 密钥，不会自动更改当前模型或绕过审批。使用 `thunder.py run` 会调用用户原有的 Codex 配置，可能产生供应商费用。

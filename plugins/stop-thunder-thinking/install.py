@@ -12,6 +12,7 @@ import threading
 NAME = "stop-thunder-thinking"
 MARKET = "stop-thunder-local"
 SELECTOR = NAME + "@" + MARKET
+REPO_SELECTOR = NAME + "@stop-thunder"
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import runtime_probe

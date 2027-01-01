@@ -250,6 +250,22 @@ class Release(unittest.TestCase):
             for changes in [dict(stdio_ms=80), dict(stdio_ms=170), dict(worker_ok=False)]:
                 self.assertEqual(install.auto_engine("codex", self.home, dict(metrics, **changes)), "lite")
 
+    def test_doctor_recognizes_repository_marketplace(self):
+        items = [{"pluginId": install.SELECTOR, "enabled": False},
+                 {"pluginId": "stop-thunder-thinking@stop-thunder", "enabled": True, "version": "3.0.0"}]
+        with patch.dict(os.environ, CODEX_HOME=str(self.home)), \
+                patch("runtime_probe.measurements", return_value={"worker_ok": True}), \
+                patch("install.auto_engine"), patch("subprocess.check_output") as listing:
+            listing.return_value = json.dumps({"installed": items})
+            report = runtime_probe.doctor(exe="codex")
+            self.assertTrue(report["installed"] and report["enabled"])
+            self.assertEqual(report["engine"], "command")
+            self.assertEqual(report["version"], "3.0.0")
+            self.assertFalse(any("未检测到" in note for note in report["notes"]))
+            items[0]["enabled"] = True
+            listing.return_value = json.dumps({"installed": items})
+            self.assertIn("重复执行", str(runtime_probe.doctor(exe="codex")["notes"]))
+
     def test_doctor_offline_and_heartbeat(self):
         source = self.home/"stop-thunder-thinking-source"
         install.stage(source, "lite")

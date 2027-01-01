@@ -4,6 +4,14 @@
 
 ## 安装和升级
 
+### 通过 GitHub 市场安装
+
+在 Codex「添加插件市场」中粘贴 `https://github.com/weleove/stop-thunder-thinking`，添加后安装并启用「止雷提速」。确保 `python` 可运行 Python 3.9 或更高版本，在「设置 → Hooks」中审阅 `stop-thunder-thinking@stop-thunder` 的钩子，然后新建本地会话。
+
+市场版使用完整模式，直接在 Codex 中管理和卸载。两种来源只需启用一个，避免重复触发钩子。
+
+### 通过本地脚本安装
+
 1. 先完整解压。需要 Python 3.9 或更新版本，当前用户能运行 `python`，Codex 桌面端支持本地插件、命令行安装和 Hooks。
 2. 双击 `Install-Auto.cmd` 在隔离目录检测常驻服务。双击 `Install.cmd` 可直接安装完整模式。旧版可直接升级。若每条命令前等待明显，可双击 `Install-Lite.cmd` 切到轻量模式。
 3. 完全退出并重启 Codex。检查插件已启用，在「设置 → Hooks」或「Review hooks」中审阅来源为 `stop-thunder-thinking@stop-thunder-local` 的钩子。更新和切换模式后如有提示请重新审阅。
@@ -34,7 +42,7 @@ python -I -S -B -X utf8 .\thunder.py doctor --offline
 ```
 
 - `installed`、`enabled` 和 `engine` 来自本机 Codex 的插件列表。无法确定的值为 `null`。可用 `--codex` 指定 Codex 程序。
-- `recent_events` 是最近一次安装后 24 小时内各类钩子距今的秒数。建议先运行一次带 `[统计]` 的编程任务，再核对 submit、post、stop。轻量模式没有 pre。缺少记录也可能因为近期没有使用，无法单凭它判定信任状态。
+- `recent_events` 仅适用于脚本安装，显示最近一次安装后 24 小时内各类钩子距今的秒数。轻量模式没有 pre。GitHub 市场版请在新会话运行一次带 `[统计]` 的编程任务，查看结束时的统计信息。离线诊断只读取脚本安装的记录。
 - `worker_ok`、`python_ms` 和 `stdio_ms` 来自临时目录内的独立回放。`host_probe` 是临时 CODEX_HOME 中 Codex 的连接结果。`connected` 表示主机能列出工具，`access_denied` 表示启动被拒绝。它们不能证明当前桌面会话已加载钩子。`--offline` 跳过所有 Codex 调用。
 - `recommended` 是本次自动安装会选择的模式。正在使用轻量版时若需完整的命令前去重，可手动运行 `Install.cmd`。
 

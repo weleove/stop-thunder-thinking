@@ -85,14 +85,22 @@ def doctor(exe=None, offline=False):
     report = dict(python=sys.version.split()[0], installed=None, enabled=None, version=None, engine=None,
                   recent_events={}, host_probe=None, **measurements())
     notes = []
+    repo_install = False
     if not offline:
         try:
             exe = exe or install.find_codex()
             raw = subprocess.check_output([exe, "plugin", "list", "--json"], timeout=12, stderr=subprocess.DEVNULL)
             items = json.loads(raw)["installed"]
-            entry = next((p for p in items if p.get("pluginId") == install.SELECTOR), {})
+            matches = [p for p in items if p.get("pluginId") in (install.SELECTOR, install.REPO_SELECTOR)]
+            enabled = [p for p in matches if p.get("enabled")]
+            if len(enabled) > 1:
+                notes.append("两个来源的止雷提速都已启用。请停用其中一个，避免钩子重复执行。")
+            entry = next(iter(enabled or matches), {})
             report.update(installed=bool(entry), enabled=entry.get("enabled", False), version=entry.get("version"))
-            if entry:
+            repo_install = entry.get("pluginId") == install.REPO_SELECTOR
+            if repo_install:
+                report["engine"] = "command"
+            elif entry:
                 for engine in ("command", "lite", "mcp"):
                     root = home / (install.NAME+"-source") / ("runtime-"+engine) / install.NAME
                     if Path(entry.get("source", {}).get("path", "")).resolve() == root:
@@ -105,7 +113,25 @@ def doctor(exe=None, offline=False):
                 details = {}
                 install.auto_engine(exe, Path(tmp), report, details)
                 report["host_probe"] = details.get("status", "unavailable")
-    health = home / (install.NAME+"-source") / "health"
+    if repo_install:
+        notes.append("仓库市场版不记录安装器的钩子时间。请在新会话中使用 [统计] 检查运行结果。")
+    else:
+        check_events(home / (install.NAME+"-source") / "health", report, notes)
+    if report["installed"] is False:
+        notes.append("未检测到止雷提速。请在 Codex 插件市场安装，或运行 Install-Auto.cmd。")
+    elif report["enabled"] is False:
+        notes.append("本地插件已安装，尚未启用。")
+    if not report["worker_ok"]:
+        notes.append("本地常驻回放未通过，请检查 Python 和插件文件。")
+    if report["host_probe"] == "access_denied":
+        notes.append("Codex 主机启动服务时拒绝访问，可使用轻量模式。")
+    report["recommended"] = None if offline else (
+        "mcp" if report["host_probe"] == "connected" and fast_enough(report) else "lite")
+    report["notes"] = notes
+    return report
+
+
+def check_events(health, report, notes):
     try:
         installed_at = (health.parent / ".stop-thunder-source").stat().st_mtime
     except OSError:
@@ -123,15 +149,3 @@ def doctor(exe=None, offline=False):
         notes.append("近 24 小时未见完整钩子记录。确认插件已启用、已审阅 Hooks，并在本地新会话运行一次编程任务。")
     if report["engine"] == "mcp" and "fallback" in recent and recent["fallback"] < recent.get("mcp", 86401):
         notes.append("最近一次命令后检查由轻量模式接管。")
-    if report["installed"] is False:
-        notes.append("未检测到本地市场安装的插件。请运行 Install-Auto.cmd。")
-    elif report["enabled"] is False:
-        notes.append("本地插件已安装，尚未启用。")
-    if not report["worker_ok"]:
-        notes.append("本地常驻回放未通过，请检查 Python 和插件文件。")
-    if report["host_probe"] == "access_denied":
-        notes.append("Codex 主机启动服务时拒绝访问，可使用轻量模式。")
-    report["recommended"] = None if offline else (
-        "mcp" if report["host_probe"] == "connected" and fast_enough(report) else "lite")
-    report["notes"] = notes
-    return report

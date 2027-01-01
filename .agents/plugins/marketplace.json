@@ -1,0 +1,20 @@
+{
+  "name": "stop-thunder",
+  "interface": {
+    "displayName": "止雷提速"
+  },
+  "plugins": [
+    {
+      "name": "stop-thunder-thinking",
+      "source": {
+        "source": "local",
+        "path": "./plugins/stop-thunder-thinking"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Developer Tools"
+    }
+  ]
+}
